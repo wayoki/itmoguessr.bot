@@ -49,7 +49,7 @@ function fixture() {
   };
   const complete = async (user = 2, isu = '000002', visible = true, sender = send) => {
     for (const text of ['/register',isu,'Аня','ФИТИП','4','-']) await route(message(text, user), sender);
-    if (!visible) await route(message('/info_off', user), sender);
+    if (!visible) privateSql.prepare('UPDATE registrations SET public_profile=0 WHERE user=?').run(user);
     return route(message('', user, { photo: [{ file_id: 'private-myitmo', file_unique_id: 'private-unique' }] }), sender);
   };
   const callback = row => ({ id: 'callback-id', data: 'reg_approve:' + row.id, from: { id: 1 },
@@ -104,8 +104,8 @@ test('six steps require consent, validate input, resume and reserve ISU without 
   await f.route(photo); await f.route(f.message('/register')); await f.route(f.message('/cancel'));
   assert.equal(f.privateSql.prepare('SELECT COUNT(*) AS n FROM registrations').get().n, 1);
   assert.equal(f.sent.filter(x => x.method === 'sendPhoto').length, 1);
-  assert.equal(f.sent.filter(x => x.method === 'sendMessage').length, 1);
-  assert.match(f.sent.find(x => x.method === 'sendMessage').body.text, /tg:\/\/user\?id=2/);
+  assert.equal(f.sent.filter(x => x.method === 'sendMessage').length, 0);
+  assert.match(f.sent.find(x => x.method === 'sendPhoto').body.caption, /tg:\/\/user\?id=2/);
   assert.ok(f.sent.filter(x => ['sendPhoto','sendMessage'].includes(x.method)).every(x => x.body.chat_id === 1 && x.body.protect_content));
   for (const text of ['/register']) await f.route(f.message(text, 3));
   assert.match((await f.route(f.message('000002', 3))).text, /уже занят/);
@@ -137,7 +137,7 @@ test('admin callback is recipient-bound, idempotent and removes stored screensho
   assert.equal(approved.status, 'approved'); assert.equal(approved.approved_by, 1);
   assert.equal(approved.screenshot_file_id, null); assert.equal(approved.admin_photo, null);
   assert.equal(f.sent.filter(x => x.method === 'deleteMessage').length, 2);
-  assert.deepEqual(f.sent.find(x => x.method === 'editMessageText').body.reply_markup.inline_keyboard, []);
+  assert.deepEqual(f.sent.find(x => x.method === 'editMessageCaption').body.reply_markup.inline_keyboard, []);
 });
 
 test('unknown send outcome is never blindly retried and explicit admin recovery is protected', async () => {
@@ -164,9 +164,10 @@ test('public info is opt-in, club-only and never contains ISU or screenshot; mut
   assert.match((await f.route(f.message('/info @test_2'))).text, /общем чате/);
   assert.match((await f.route({ ...group('/info @test_2'), chat: { id: -10011, type: 'supergroup' } })).text, /общем чате/);
   assert.match((await f.route(group('/info @test_2'), async () => ({ user: { id: 2, username: 'new_handle' }, status: 'member' }))).text, /подтвердить/);
-  await f.route(f.message('/info_off'));
+  f.privateSql.prepare('UPDATE registrations SET public_profile=0 WHERE user=2').run();
+  assert.equal(await f.route(f.message('/info_off')),null);
   assert.match((await f.route(group('/info @test_2'))).text, /не найдена/);
-  await f.route(f.message('/info_on'));
+  f.privateSql.prepare('UPDATE registrations SET public_profile=1 WHERE user=2').run();
   assert.match((await f.route(group('/info @test_2'))).text, /ФИТИП/);
 });
 
@@ -279,7 +280,7 @@ test('required registration blocks game commands and voting until approval, whil
   const f = fixture(); f.env.REGISTRATION_REQUIRED = 'true';
   const request = message => new Request('https://bot.example/telegram', { method:'POST', headers:{'X-Telegram-Bot-Api-Secret-Token':'test-secret'}, body:JSON.stringify({update_id:message.message_id,message}) });
   const call = m => worker.fetch(request(m),f.env,{waitUntil(){}});
-  for (const command of ['/start','/add','/start round_v2_1']) assert.match((await (await call(f.message(command))).json()).text,/одобренная регистрация/);
+  for (const command of ['/start','/add','/start round_v2_1']) assert.match((await (await call(f.message(command))).json()).text,/нужна верификация/);
   assert.equal(await registrationAccess(f.env,1),true);
   assert.equal(await registrationAccess(f.env,9),true);
   await call(f.message('/register'));
@@ -314,7 +315,7 @@ test('faculty is uppercased and all six course buttons support masters progressi
   for(const text of ['/register','000002','Аня']) await f.route(f.message(text));
   assert.match((await f.route(f.message('/register'))).text,/КАПСОМ/);
   const course=(await f.route(f.message('фитип'))).text;
-  assert.deepEqual(registrationKeyboard(course).keyboard.flat().map(b=>b.text),['1','2','3','4','1 магистр','2 магистр']);
+  assert.deepEqual(registrationKeyboard(course,f.privateSql.prepare('SELECT id FROM registrations').get().id).inline_keyboard.flat().map(b=>b.text),['1','2','3','4','1 магистр','2 магистр']);
   await f.route(f.message('1 магистр'));
   let row=f.privateSql.prepare('SELECT * FROM registrations').get();
   assert.equal(row.faculty,'ФИТИП');assert.equal(row.course,'1 магистр');
@@ -341,4 +342,33 @@ test('approval notifies the applicant once with myITMO timing and avoids that pr
   for(const text of ['/register','-','Гость','-'])await f.route(f.message(text,3));
   const guest=f.privateSql.prepare('SELECT * FROM registrations WHERE user=3').get();
   assert.equal(guest.status,'approved');assert.equal(guest.verification_notice,'sent');
+});
+
+test('agreement uses HTML heading/quote, short links and no visible step counters or toggle commands',async()=>{
+ const f=fixture();const reply=await f.route(f.message('/register'));
+ assert.equal(reply.parse_mode,'HTML');assert.ok(reply.text.startsWith('<b>ПОЛЬЗОВАТЕЛЬСКОЕ СОГЛАШЕНИЕ</b>'));
+ assert.match(reply.text,/<blockquote>[\s\S]+<\/blockquote>/);assert.ok(!reply.text.includes('/info_off'));
+ assert.equal(await f.route(f.message('/info_off')),null);
+ for(const text of ['000002','Аня','ФИТИП']){const r=await f.route(f.message(text));assert.ok(!/\b\d\/6/.test(r.text));}
+ const row=f.privateSql.prepare('SELECT * FROM registrations').get();
+ const course=await f.route(f.message('/register'));assert.equal(course.reply_markup.inline_keyboard.flat().length,6);
+ const button=course.reply_markup.inline_keyboard[1][0];
+ const cb={id:'course-button',data:button.callback_data,from:{id:2},message:{message_id:99,chat:{id:2,type:'private'}}};
+ const wrong=await registrationCallback(f.env,{...cb,from:{id:3}},f.send);assert.match(wrong.text,/личном/);
+ assert.equal(f.privateSql.prepare('SELECT step FROM registrations').get().step,'course');
+ const next=await registrationCallback(f.env,cb,f.send);assert.match(next.text,/1 магистр/);
+ assert.equal(f.privateSql.prepare('SELECT course FROM registrations').get().course,'1 магистр');
+ assert.equal(f.privateSql.prepare('SELECT step FROM registrations').get().step,'elo');
+ const n=f.sent.filter(x=>x.method==='sendMessage').length;await registrationCallback(f.env,cb,f.send);
+ assert.equal(f.sent.filter(x=>x.method==='sendMessage').length,n);
+});
+
+test('new admin request is exactly one photo and caption, with no request number',async()=>{
+ const f=fixture();const reply=await f.complete();
+ assert.match(reply.text,/Канал:/);assert.match(reply.text,/Чат:/);assert.ok(!reply.text.includes('ТГ'));
+ assert.equal(f.sent.length,1);const post=f.sent[0];assert.equal(post.method,'sendPhoto');
+ assert.match(post.body.caption,/Имя: Аня/);assert.match(post.body.caption,/ИСУ: 000002/);
+ const row=f.privateSql.prepare('SELECT * FROM registrations').get();
+ assert.ok(!post.body.caption.includes(row.id));assert.ok(!post.body.caption.includes('Заявка:'));
+ assert.equal(row.admin_photo,row.admin_card);assert.ok(post.body.caption.length<1024);
 });

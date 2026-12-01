@@ -1083,7 +1083,8 @@ async function webhook(env, ctx, request) {
   if (!access && command === '/info') return reply(message, registrationAccessPrompt);
   const registration = await registrationMessage(env, message, command, args, telegram);
   if (registration) return Response.json({ method: 'sendMessage', chat_id: message.chat.id, text: registration.text,
-    ...(message.chat.type === 'private' ? {reply_markup: registrationKeyboard(registration.text)} : {}) });
+    ...(registration.parse_mode ? {parse_mode:registration.parse_mode} : {}),
+    ...(message.chat.type === 'private' ? {reply_markup: registration.reply_markup || registrationKeyboard(registration.text)} : {}) });
   if (!access && !['/cancel','/done'].includes(command)) return message.chat.type === 'private' || command ? reply(message, registrationAccessPrompt) : okay();
   if (message.chat.type !== 'private') return okay();
   if (["/moderation", "/mute", "/unmute"].includes(command)) return admin(env, ctx, message, command, args, update.update_id);

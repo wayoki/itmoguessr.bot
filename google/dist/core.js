@@ -334,39 +334,37 @@ function advanceCourses(env, now = regNow()) {
 }
 const regPrompts = {
   isu: 'Введи ИСУ: ровно 6 цифр. Если ты не из ИТМО — пришли прочерк «-». /cancel — отменить анкету.',
-  name: 'Как тебя зовут? Укажи короткое имя, не полное ФИО. Это имя будет видно в /info и приветствии в чате клуба. Скрыть карточку — /info_off.',
-  faculty: '3/6. Напиши факультет КАПСОМ (заглавными буквами).',
-  course: '4/6. Выбери текущий курс: 1, 2, 3 или 4, 1 магистр, 2 магистр.',
+  name: 'Как тебя зовут? Укажи короткое имя, не полное ФИО.',
+  faculty: 'Напиши факультет КАПСОМ (заглавными буквами).',
+  course: 'Выбери текущий курс: 1, 2, 3 или 4, 1 магистр, 2 магистр.',
   elo: 'Если играешь в GeoGuessr с Pro, напиши ELO целым числом. Если нет Pro — пришли прочерк «-».',
-  screenshot: '6/6. Пришли одно фото скриншота из myITMO, где видны ФИО и ИСУ. Обрежь оценки, документы, контакты и остальные лишние данные. Файл не скачивается ботом; фото передаётся только администратору в личку. /cancel — отменить.'
+  screenshot: 'Пришли одно фото скриншота из myITMO, где видны ФИО и ИСУ. Обрежь оценки, документы, контакты и остальные лишние данные. /cancel — отменить.'
 };
-function registrationKeyboard(text) {
-  return text === regPrompts.course ? {
-    keyboard: [[{
-      text: '1'
-    }, {
-      text: '2'
-    }, {
-      text: '3'
-    }, {
-      text: '4'
-    }], [{
-      text: '1 магистр'
-    }, {
-      text: '2 магистр'
-    }]],
-    resize_keyboard: true,
-    one_time_keyboard: true
+function registrationKeyboard(text, id) {
+  const button = value => ({
+    text: value,
+    callback_data: `reg_course:${id}:${value[0]}${value.includes('магистр') ? 'm' : ''}`
+  });
+  return text === regPrompts.course && id ? {
+    inline_keyboard: [['1', '2', '3', '4'].map(button), ['1 магистр', '2 магистр'].map(button)]
   } : {
     remove_keyboard: true
   };
 }
+const regPromptReply = row => ({
+  text: regPrompts[row.step],
+  reply_markup: registrationKeyboard(regPrompts[row.step], row.id)
+});
+const regAgreement = env => ({
+  text: `<b>ПОЛЬЗОВАТЕЛЬСКОЕ СОГЛАШЕНИЕ</b>\n\n<blockquote>${regHtml(regNotice(env))}</blockquote>\n\n${regHtml(regPrompts.isu)}`,
+  parse_mode: 'HTML'
+});
 function regNotice(env) {
   const retention = env.REGISTRATION_RETENTION_POLICY === 'until_withdrawal' ? 'Анкета хранится до запроса удаления.' : `Срок остальных анкет — ${env.REGISTRATION_RETENTION_DAYS} дней после отправки.`;
   const screenshot = env.REGISTRATION_SCREENSHOT_POLICY === 'after_approval' ? 'Ссылка на скриншот удаляется после одобрения заявки.' : `Ссылка на скриншот удаляется после одобрения заявки или через ${env.REGISTRATION_SCREENSHOT_HOURS} ч.`;
-  return `Данные нужны для вступления в клуб ITMOGUESSR*, проверки принадлежности к ИТМО (для студентов ИТМО) и ручного внесения в ИСУ клуба. ИСУ, имя, факультет, курс, ELO и скриншот, если они нужны для твоей анкеты, получит администратор клуба в личной переписке Telegram. Анкета хранится отдельно в закрытом Drive владельца бота; в GitHub, логи, артефакты и публичные таблицы она не отправляется.\n\nИмя (короткое, не ФИО), факультет, курс и ELO будут видны в чате клуба по /info @username и в приветствии при входе в чат. ИСУ и скриншот остаются приватными. Скрыть публичную карточку и данные в приветствии можно через /info_off.\n\n${env.REGISTRATION_PRIVACY_NOTICE}\n\nНезавершённая анкета удаляется через 24 часа бездействия. ${retention} ${screenshot} Бот попробует удалить сообщения с фото, но полное удаление из Telegram и его копий не гарантируется.\n\nОтправляя ИСУ или прочерк в ответ на это уведомление, ты подтверждаешь согласие с описанной обработкой. Отдельная кнопка подтверждения не нужна. /cancel — отменить незавершённую анкету. Доступ к функциям бота откроется после одобрения заявки.\n\n${regPrompts.isu}`;
+  return `Данные нужны для вступления в клуб ITMOGUESSR*, проверки принадлежности к ИТМО (для студентов ИТМО) и ручного внесения в ИСУ клуба. ИСУ, имя, факультет, курс, ELO и скриншот, если они нужны для твоей анкеты, получит администратор клуба в личной переписке Telegram. Анкета хранится отдельно в закрытом Drive владельца бота; в GitHub, логи, артефакты и публичные таблицы она не отправляется.\n\nИмя (короткое, не ФИО), факультет, курс и ELO будут видны в чате клуба по /info @username и в приветствии при входе в чат. ИСУ и скриншот остаются приватными.\n\n${env.REGISTRATION_PRIVACY_NOTICE}\n\nНезавершённая анкета удаляется через 24 часа бездействия. ${retention} ${screenshot} Бот попробует удалить сообщения с фото, но полное удаление из Telegram и его копий не гарантируется.\n\nОтправляя ИСУ или прочерк в ответ на это уведомление, ты подтверждаешь согласие с описанной обработкой. Отдельная кнопка подтверждения не нужна. /cancel — отменить незавершённую анкету. Доступ к функциям бота откроется после одобрения заявки.`;
 }
-const regLinks = env => `Ссылки клуба:\nТГ чат: ${env.REGISTRATION_CHAT_URL}\nТГ канал: ${env.REGISTRATION_CHANNEL_URL}\nDiscord: ${env.REGISTRATION_DISCORD_URL}`;
+const regLinks = env => `Канал: ${env.REGISTRATION_CHANNEL_URL}\nЧат: ${env.REGISTRATION_CHAT_URL}\nDiscord: ${env.REGISTRATION_DISCORD_URL}`;
 const regStatus = row => row.status === 'approved' ? '✅ Заявка одобрена. Доступ к боту открыт.' : 'Ожидайте верификации. Заявка сохранена и ожидает одобрения администратора. До одобрения функции бота недоступны. Повторная заявка не создаётся.';
 function registrationAccess(env, user) {
   const privileged = String(env.ADMIN_IDS || '').split(/[,\s]+/).includes(String(user)) || String(env.LOCATION_OWNER_ID || '') === String(user);
@@ -378,7 +376,7 @@ function registrationAccess(env, user) {
     return false;
   }
 }
-const registrationAccessPrompt = 'Для доступа к боту нужна одобренная регистрация. Напиши /register в личном чате бота. Если заявка уже отправлена — дождись одобрения администратора.';
+const registrationAccessPrompt = 'Для доступа к боту и/или регистрации в клубе ITMOGUESSR* нужна верификация. Напиши /register в личном чате бота. Если заявка уже отправлена — ожидай верификации.';
 function registrationClubChat(env, chat) {
   const target = String(env.REGISTRATION_INFO_CHAT);
   return ['group', 'supergroup'].includes(chat.type) && (String(chat.id) === target || target.startsWith('@') && regUsername(chat.username) === target.slice(1).toLowerCase());
@@ -445,7 +443,7 @@ function registrationInfo(env, message, args, send) {
   const row = unwrap(rq(env, `SELECT user,username,name,faculty,course,elo FROM registrations
     WHERE username=? AND public_profile=1 AND status IN ('submitted','approved')`, match[1].toLowerCase()).first());
   if (!row) return {
-    text: 'Публичная карточка не найдена. Участник может включить её через /info_on в личке бота.'
+    text: 'Информация об участнике не найдена.'
   };
   try {
     const member = unwrap(send(env, 'getChatMember', {
@@ -467,7 +465,7 @@ function registrationInfo(env, message, args, send) {
   };
 }
 function registrationMessage(env, message, command, args, send) {
-  const explicit = ['/register', '/privacy', '/info', '/info_on', '/info_off', '/registration_retry'].includes(command);
+  const explicit = ['/register', '/privacy', '/info', '/registration_retry'].includes(command);
   if (message.location || command && !explicit && !['/add', '/done', '/cancel'].includes(command)) return null;
   if (message.chat.type !== 'private' && command !== '/info') return null;
   if (!unwrap(registrationReady(env))) return explicit ? {
@@ -483,18 +481,7 @@ function registrationMessage(env, message, command, args, send) {
       mid = message.message_id,
       now = regNow();
     let row = unwrap(rq(env, 'SELECT * FROM registrations WHERE user=?', user).first());
-    if (command === '/privacy') return {
-      text: regNotice(env)
-    };
-    if (command === '/info_off' || command === '/info_on') {
-      if (!row) return {
-        text: 'Сначала начни /register.'
-      };
-      unwrap(rq(env, 'UPDATE registrations SET public_profile=?,public_consent_at=? WHERE user=?', command === '/info_on' ? 1 : 0, now, user).run());
-      return {
-        text: command === '/info_on' ? 'Разрешён показ имени, факультета, курса и ELO в чате клуба по /info @username. Скрыть — /info_off.' : 'Публичная карточка скрыта.'
-      };
-    }
+    if (command === '/privacy') return regAgreement(env);
     if (command === '/registration_retry') return retryRegistration(env, user, args, send);
     if (command === '/register') {
       if (row?.status === 'draft' && now - row.updated >= 86400) {
@@ -513,9 +500,11 @@ function registrationMessage(env, message, command, args, send) {
           VALUES(?,?,?,?,?,?,?) ON CONFLICT(user) DO NOTHING`, user, crypto.randomUUID(), regUsername(message.from.username), mid, now, now, regNotice(env)).run());
         row = unwrap(rq(env, 'SELECT * FROM registrations WHERE user=?', user).first());
       }
-      return {
-        text: row.step === 'isu' ? row.notice : regPrompts[row.step]
-      };
+      if (row.step === 'isu') {
+        if (!row.consent_at) unwrap(rq(env, 'UPDATE registrations SET notice=? WHERE user=? AND consent_at IS NULL', regNotice(env), user).run());
+        return regAgreement(env);
+      }
+      return regPromptReply(row);
     }
     if (!row || row.status !== 'draft') return explicit ? {
       text: row ? regStatus(row) : 'Начни регистрацию: /register.'
@@ -590,9 +579,7 @@ function registrationMessage(env, message, command, args, send) {
         submitted_at: now
       };
       next = 'done';
-    } else return {
-      text: regPrompts[row.step]
-    };
+    } else return regPromptReply(row);
     fields.step = next;
     fields.last_message = mid;
     fields.updated = now;
@@ -608,9 +595,10 @@ function registrationMessage(env, message, command, args, send) {
         text: 'Не удалось сохранить ответ. Проверь данные и повтори ввод; при занятом ИСУ свяжись с администратором.'
       };
     }
-    if (next !== 'done') return {
-      text: regPrompts[next]
-    };
+    if (next !== 'done') return regPromptReply({
+      ...row,
+      step: next
+    });
     unwrap(deliverRegistration(env, row.id, send));
     return {
       text: (row.is_itmo ? 'Заявка сохранена. Ожидайте верификации. Доступ к функциям бота откроется после одобрения администратором.' : 'Вы успешно верифицированы! Доступ к боту открыт автоматически.') + '\n\n' + regLinks(env)
@@ -623,44 +611,39 @@ function registrationMessage(env, message, command, args, send) {
   }
 }
 function registrationCard(row) {
-  return `+1 хочет добавиться\nЗаявка: ${row.id}\nИмя: ${row.name}\nИСУ: ${row.isu ?? '— (не из ИТМО)'}\nФакультет: ${row.faculty ?? '—'}\nКурс: ${row.course ?? '—'}\nELO: ${row.elo ?? '—'}\nTelegram: tg://user?id=${row.user}${row.username ? '\n@' + row.username : ''}\n\n${row.status === 'approved' ? '✅ Заявка одобрена. Доступ к боту открыт.' : '⏳ Ожидает ручного одобрения'}`;
+  const label = row.username ? '@' + row.username : row.name;
+  return `+1 хочет добавиться\nИмя: ${regHtml(row.name)}\nИСУ: ${regHtml(row.isu ?? '— (не из ИТМО)')}\nФакультет: ${regHtml(row.faculty ?? '—')}\nКурс: ${regHtml(row.course ?? '—')}\nЭло: ${row.elo ?? '—'}\nПрофиль: <a href="tg://user?id=${row.user}">${regHtml(label)}</a>\n\n${row.status === 'approved' ? '✅ Верифицирован' : '⏳ Ожидает верификации'}`;
 }
 function deliverRegistration(env, id, send) {
-  let row = unwrap(rq(env, 'SELECT * FROM registrations WHERE id=?', id).first());
-  if (!row || row.status !== 'submitted' && !(row.status === 'approved' && row.is_itmo === 0) || String(row.admin_id) !== regAdmin(env)) return;
-  for (const stage of ['photo', 'card']) {
-    const field = stage + '_delivery';
-    if (row[field] !== 'ready') continue;
-    const claimed = unwrap(rq(env, `UPDATE registrations SET ${field}='sending',updated=? WHERE id=? AND ${field}='ready'`, regNow(), id).run());
-    if (!regChanges(claimed)) return;
-    try {
-      if (stage === 'photo' && !row.screenshot_file_id) {
-        unwrap(rq(env, "UPDATE registrations SET photo_delivery='sent' WHERE id=?", id).run());
-      } else {
-        const result = unwrap(send(env, stage === 'photo' ? 'sendPhoto' : 'sendMessage', stage === 'photo' ? {
-          chat_id: row.admin_id,
-          photo: row.screenshot_file_id,
-          caption: `Проверка myITMO. Заявка ${row.id}. После проверки отметь отдельную карточку.`,
-          protect_content: true
-        } : {
-          chat_id: row.admin_id,
-          text: registrationCard(row),
-          protect_content: true,
-          reply_markup: {
-            inline_keyboard: row.is_itmo ? [[{
-              text: '✅ Добавлен в ИСУ',
-              callback_data: 'reg_approve:' + row.id
-            }]] : []
-          }
-        }));
-        if (!Number.isSafeInteger(result?.message_id)) throw new Error('Unconfirmed delivery');
-        unwrap(rq(env, `UPDATE registrations SET ${field}='sent',admin_${stage}=?,updated=? WHERE id=?`, result.message_id, regNow(), id).run());
+  const row = unwrap(rq(env, 'SELECT * FROM registrations WHERE id=?', id).first());
+  if (!row || row.status !== 'submitted' && !(row.status === 'approved' && row.is_itmo === 0) || String(row.admin_id) !== regAdmin(env) || row.card_delivery !== 'ready') return;
+  const photo = Boolean(row.screenshot_file_id && row.photo_delivery === 'ready');
+  const claimed = unwrap(rq(env, `UPDATE registrations SET card_delivery='sending',updated=?,
+    photo_delivery=CASE WHEN ?=1 THEN 'sending' ELSE photo_delivery END WHERE id=? AND card_delivery='ready'`, regNow(), photo ? 1 : 0, id).run());
+  if (!regChanges(claimed)) return;
+  try {
+    const body = {
+      chat_id: row.admin_id,
+      parse_mode: 'HTML',
+      protect_content: true,
+      reply_markup: {
+        inline_keyboard: row.is_itmo ? [[{
+          text: '✅ Добавлен в ИСУ',
+          callback_data: 'reg_approve:' + row.id
+        }]] : []
       }
-    } catch {
-      unwrap(rq(env, `UPDATE registrations SET ${field}='uncertain' WHERE id=?`, id).run());
-      return;
-    }
-    row = unwrap(rq(env, 'SELECT * FROM registrations WHERE id=?', id).first());
+    };
+    if (photo) {
+      body.photo = row.screenshot_file_id;
+      body.caption = registrationCard(row);
+    } else body.text = registrationCard(row);
+    const result = unwrap(send(env, photo ? 'sendPhoto' : 'sendMessage', body));
+    if (!Number.isSafeInteger(result?.message_id)) throw new Error('Unconfirmed delivery');
+    unwrap(rq(env, `UPDATE registrations SET card_delivery='sent',photo_delivery='sent',admin_card=?,
+      admin_photo=CASE WHEN ?=1 THEN ? ELSE admin_photo END,updated=? WHERE id=?`, result.message_id, photo ? 1 : 0, result.message_id, regNow(), id).run());
+  } catch {
+    unwrap(rq(env, `UPDATE registrations SET card_delivery='uncertain',
+      photo_delivery=CASE WHEN ?=1 THEN 'uncertain' ELSE photo_delivery END WHERE id=?`, photo ? 1 : 0, id).run());
   }
 }
 function retryRegistration(env, user, args, send) {
@@ -677,7 +660,7 @@ function retryRegistration(env, user, args, send) {
       text: 'Неопределённые доставки:\n' + results.map(r => `${r.id}: photo=${r.photo_delivery}, card=${r.card_delivery}`).join('\n') + '\nПроверь личку, чтобы не продублировать фото/карточку. Для явного повтора: /registration_retry ID photo|card повторить'
     };
   }
-  unwrap(rq(env, `UPDATE registrations SET ${match[2]}_delivery='ready' WHERE id=? AND status='submitted'
+  unwrap(rq(env, `UPDATE registrations SET card_delivery='ready',photo_delivery=CASE WHEN photo_delivery IN ('sending','uncertain') THEN 'ready' ELSE photo_delivery END WHERE id=? AND status='submitted'
     AND admin_id=? AND ${match[2]}_delivery IN ('sending','uncertain')`, match[1], user).run());
   unwrap(deliverRegistration(env, match[1], send));
   return {
@@ -700,7 +683,45 @@ function cleanupRegistrationPhoto(env, row, send) {
   unwrap(rq(env, `UPDATE registrations SET screenshot_file_id=NULL,screenshot_message=NULL,admin_photo=NULL,
     cleanup_state=? WHERE id=?`, complete ? 'done' : 'manual', row.id).run());
 }
+function registrationCourseCallback(env, callback, send) {
+  const answer = text => ({
+    method: 'answerCallbackQuery',
+    callback_query_id: callback.id,
+    text
+  });
+  if (callback.message?.chat?.type !== 'private' || callback.message.chat.id !== callback.from?.id || !unwrap(registrationReady(env))) return answer('Открой регистрацию в личном чате бота.');
+  const match = /^reg_course:([a-zA-Z0-9-]{1,60}):([1-4]|[12]m)$/.exec(callback.data || '');
+  if (!match) return answer('Эта кнопка устарела. Продолжить — /register.');
+  try {
+    const row = unwrap(rq(env, 'SELECT * FROM registrations WHERE id=? AND user=?', match[1], callback.from.id).first());
+    if (!row || row.status !== 'draft' || row.step !== 'course') return answer('Курс уже выбран или кнопка устарела. Продолжить — /register.');
+    const course = match[2].endsWith('m') ? match[2][0] + ' магистр' : match[2];
+    const saved = unwrap(rq(env, `UPDATE registrations SET course=?,academic_year=?,step='elo',updated=?
+      WHERE id=? AND user=? AND status='draft' AND step='course' AND last_message=?`, course, academicYear(), regNow(), row.id, row.user, row.last_message).run());
+    if (!regChanges(saved)) return answer('Курс уже выбран. Продолжить — /register.');
+    try {
+      unwrap(send(env, 'editMessageReplyMarkup', {
+        chat_id: row.user,
+        message_id: callback.message.message_id,
+        reply_markup: {
+          inline_keyboard: []
+        }
+      }));
+    } catch {}
+    unwrap(send(env, 'sendMessage', {
+      chat_id: row.user,
+      text: regPrompts.elo,
+      reply_markup: {
+        remove_keyboard: true
+      }
+    }));
+    return answer('Курс выбран: ' + course);
+  } catch {
+    return answer('Продолжить регистрацию — /register.');
+  }
+}
 function registrationCallback(env, callback, send) {
+  if (String(callback.data || '').startsWith('reg_course:')) return registrationCourseCallback(env, callback, send);
   if (!String(callback.data || '').startsWith('reg_approve:')) return null;
   const answer = text => ({
     method: 'answerCallbackQuery',
@@ -716,13 +737,15 @@ function registrationCallback(env, callback, send) {
     const changed = unwrap(rq(env, `UPDATE registrations SET status='approved',approved_at=?,approved_by=?,
       admin_card=?,card_delivery='sent' WHERE id=? AND status='submitted'`, regNow(), callback.from.id, callback.message.message_id, id).run());
     try {
-      unwrap(send(env, 'editMessageText', {
+      const photoCard = Boolean(callback.message.photo || row.admin_photo && row.admin_photo === row.admin_card);
+      unwrap(send(env, photoCard ? 'editMessageCaption' : 'editMessageText', {
         chat_id: row.admin_id,
         message_id: callback.message.message_id,
-        text: registrationCard({
+        [photoCard ? 'caption' : 'text']: registrationCard({
           ...row,
           status: 'approved'
         }),
+        parse_mode: 'HTML',
         reply_markup: {
           inline_keyboard: []
         }
@@ -1961,8 +1984,11 @@ function webhook(env, ctx, request) {
     method: 'sendMessage',
     chat_id: message.chat.id,
     text: registration.text,
+    ...(registration.parse_mode ? {
+      parse_mode: registration.parse_mode
+    } : {}),
     ...(message.chat.type === 'private' ? {
-      reply_markup: registrationKeyboard(registration.text)
+      reply_markup: registration.reply_markup || registrationKeyboard(registration.text)
     } : {})
   });
   if (!access && !['/cancel', '/done'].includes(command)) return message.chat.type === 'private' || command ? reply(message, registrationAccessPrompt) : okay();

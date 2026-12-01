@@ -178,15 +178,20 @@ test('Google registration persists independently across restarts and serves only
   const message = (text, extra = {}) => ({ message_id: mid++, chat: { id: 2, type: 'private' },
     from: { id: 2, username: 'test_player' }, text, ...extra });
   const ctx = { waitUntil: value => value };
-  for (const text of ['/start','/register','000002','Аня','ФИТиП','2','1250']) core.webhook(env, ctx, request(message(text)));
+  for (const text of ['/start','/register','000002','Аня','ФИТиП']) core.webhook(env, ctx, request(message(text)));
+  const courseReply = core.webhook(env,ctx,request(message('/register')));
+  const courseButton = courseReply.data.reply_markup.inline_keyboard[0][1];
+  const clicked = core.webhook(env,ctx,{headers:{get:()=> 'secret'},json:()=>({update_id:mid++,callback_query:{id:'course',data:courseButton.callback_data,from:{id:2},message:{message_id:mid,chat:{id:2,type:'private'}}}})});
+  assert.match(clicked.data.text,/2/);
+  core.webhook(env,ctx,request(message('1250')));
   assert.ok(snapshot);
   privateSqlite.close();
   privateSqlite = new SQL.Database(snapshot);
   env.REGISTRATION_DB = new core.GoogleDatabase(privateSqlite, bytes => { snapshot = Uint8Array.from(bytes); }, false);
-  assert.match(core.webhook(env, ctx, request(message('/register'))).data.text, /6\/6/);
+  assert.match(core.webhook(env, ctx, request(message('/register'))).data.text, /Пришли одно фото/);
   core.webhook(env, ctx, request(message('', { photo: [{ file_id: 'private-test-screenshot' }] })));
   assert.equal(sent.filter(item => item.method === 'sendPhoto').length, 1);
-  assert.equal(sent.filter(item => item.method === 'sendMessage').length, 1);
+  assert.equal(sent.filter(item => item.method === 'sendMessage' && item.body.chat_id===1).length, 0);
   core.webhook(env, ctx, request(message('/register')));
   assert.equal(sent.filter(item => item.method === 'sendPhoto').length, 1);
   assert.equal(sqlite.exec("SELECT COUNT(*) FROM sqlite_master WHERE name='registrations'")[0].values[0][0], 0);
