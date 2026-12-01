@@ -1,5 +1,5 @@
 import { addLocation, telegramLocation, telegramInventory, telegramQueuePoints, uploadOwner, isPanoramaAdmin } from "./locations-add.js";
-import { registrationMessage, registrationCallback, registrationInvite, registrationMaintenance } from "./registration.js";
+import { registrationMessage, registrationCallback, registrationInvite, registrationMaintenance, registrationGreeting } from "./registration.js";
 
 const game = {
   bot: "itmoguessr_bot",
@@ -1068,6 +1068,10 @@ async function webhook(env, ctx, request) {
   }
   const message = update.message;
   if (!message?.chat || !Number.isSafeInteger(message.from?.id)) return okay();
+  if (message.new_chat_members) {
+    await registrationGreeting(env, message, telegram);
+    return okay();
+  }
   const user = message.from.id;
   const [raw, ...tokens] = (message.text || "").trim().split(/\s+/);
   const args = tokens.join(" ");

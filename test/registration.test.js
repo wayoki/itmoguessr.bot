@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import worker from '../index.js';
 import { academicYear, advancedCourse, registrationConfigured, registrationMessage, registrationCallback,
-  registrationMaintenance, registrationInvite } from '../registration.js';
+  registrationMaintenance, registrationInvite, registrationGreeting } from '../registration.js';
 
 const schema = readFileSync(new URL('../registration.sql', import.meta.url), 'utf8');
 function adapter(sql, snapshots = []) {
@@ -30,7 +30,7 @@ function fixture() {
   const journal = JSON.parse(readFileSync(new URL('../drizzle/meta/_journal.json', import.meta.url), 'utf8'));
   for (const migration of journal.entries) gameSql.exec(readFileSync(new URL('../drizzle/' + migration.tag + '.sql', import.meta.url), 'utf8'));
   const env = { DB: adapter(gameSql), REGISTRATION_DB: adapter(privateSql), REGISTRATION_STORAGE_VERIFIED: true,
-    REGISTRATION_ENABLED: 'true', REGISTRATION_PROCESSING_CONFIRMED: 'v1', REGISTRATION_PRIVACY_NOTICE: 'Тестовый оператор; отзыв — в личку администратору.',
+    REGISTRATION_ENABLED: 'true', REGISTRATION_PROCESSING_CONFIRMED: 'v2', REGISTRATION_PRIVACY_NOTICE: 'Тестовый оператор; отзыв — в личку администратору.',
     REGISTRATION_RETENTION_DAYS: '365', REGISTRATION_SCREENSHOT_HOURS: '24', REGISTRATION_INFO_CHAT: '-10010',
     REGISTRATION_CHAT_URL: 'https://t.me/test_club', REGISTRATION_CHANNEL_URL: 'https://t.me/test_announcements',
     REGISTRATION_DISCORD_URL: 'https://discord.gg/test', ADMIN_IDS: '1,9', BOT_TOKEN: 'test', WEBHOOK_SECRET: 'test-secret' };
@@ -48,7 +48,8 @@ function fixture() {
     return registrationMessage(env, m, command.startsWith('/') ? command : '', args.join(' '), sender);
   };
   const complete = async (user = 2, isu = '000002', visible = true, sender = send) => {
-    for (const text of ['/register','/agree',visible ? '/public_yes' : '/public_no',isu,'Аня','ФИТиП','4','-']) await route(message(text, user), sender);
+    for (const text of ['/register',isu,'Аня','ФИТиП','4','-']) await route(message(text, user), sender);
+    if (!visible) await route(message('/info_off', user), sender);
     return route(message('', user, { photo: [{ file_id: 'private-myitmo', file_unique_id: 'private-unique' }] }), sender);
   };
   const callback = row => ({ id: 'callback-id', data: 'reg_approve:' + row.id, from: { id: 1 },
@@ -89,10 +90,7 @@ test('six steps require consent, validate input, resume and reserve ISU without 
   assert.match(await registrationInvite(f.env, 2), /register/);
   assert.equal(await registrationInvite(f.env, 2), '');
   await f.route(f.message('/register'));
-  await f.route(f.message('123456'));
-  assert.equal(f.privateSql.prepare('SELECT isu FROM registrations').get().isu, null);
-  await f.route(f.message('/agree'));
-  await f.route(f.message('/public_yes'));
+  assert.equal(f.privateSql.prepare('SELECT consent_at FROM registrations').get().consent_at, null);
   for (const invalid of ['12345','1234567','１２３４５６','abcdef','123 45']) assert.match((await f.route(f.message(invalid))).text, /ровно 6 цифр/);
   await f.route(f.message('000002'));
   assert.match((await f.route(f.message('/register'))).text, /2\/6/);
@@ -109,7 +107,7 @@ test('six steps require consent, validate input, resume and reserve ISU without 
   assert.equal(f.sent.filter(x => x.method === 'sendMessage').length, 1);
   assert.match(f.sent.find(x => x.method === 'sendMessage').body.text, /tg:\/\/user\?id=2/);
   assert.ok(f.sent.filter(x => ['sendPhoto','sendMessage'].includes(x.method)).every(x => x.body.chat_id === 1 && x.body.protect_content));
-  for (const text of ['/register','/agree','/public_no']) await f.route(f.message(text, 3));
+  for (const text of ['/register']) await f.route(f.message(text, 3));
   assert.match((await f.route(f.message('000002', 3))).text, /уже занят/);
   assert.throws(() => f.privateSql.prepare("INSERT INTO registrations(user,id,isu,last_message,created,updated) VALUES(3,'duplicate','000002',1,1,1)").run());
   assert.equal(f.gameSql.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='registrations'").get().n, 0);
@@ -118,7 +116,7 @@ test('six steps require consent, validate input, resume and reserve ISU without 
 
 test('cancel frees only an unfinished application; old message replay cannot restart a completed application', async () => {
   const f = fixture();
-  for (const text of ['/register','/agree','/public_no','000002']) await f.route(f.message(text));
+  for (const text of ['/register','000002']) await f.route(f.message(text));
   await f.route(f.message('/cancel'));
   assert.equal(f.privateSql.prepare('SELECT COUNT(*) AS n FROM registrations').get().n, 0);
   await f.complete();
@@ -226,4 +224,36 @@ test('a new Telegram owner of a formerly used username can register without inhe
   const rows = f.privateSql.prepare('SELECT user,username FROM registrations ORDER BY user').all();
   assert.equal(rows[0].username, null);
   assert.equal(rows[1].username, 'test_2');
+});
+
+test('club join greets with linked identity and database fields once, with no private fields', async () => {
+  const f = fixture(); await f.complete();
+  const join = f.message('', 5, { chat: { id: -10010, type: 'supergroup' },
+    new_chat_members: [{ id: 2, username: 'test_2', first_name: 'Аня' }] });
+  f.sent.length = 0;
+  await registrationGreeting(f.env, join, f.send);
+  await registrationGreeting(f.env, join, f.send);
+  assert.equal(f.sent.length, 1);
+  const post = f.sent[0].body;
+  assert.equal(post.chat_id, -10010); assert.equal(post.parse_mode, 'HTML');
+  for (const text of ['У нас пополнение!', 'href="tg://user?id=2"', '@test_2', 'Имя: Аня', 'Факультет: ФИТиП', 'Курс: 4', 'Эло: —']) assert.ok(post.text.includes(text), text);
+  for (const secret of ['000002','private-myitmo','ИСУ']) assert.ok(!post.text.includes(secret));
+  await registrationGreeting(f.env, { ...join, message_id: 999, chat: { id: -999, type: 'supergroup' } }, f.send);
+  assert.equal(f.sent.length, 1);
+});
+
+test('hidden and unregistered members get a greeting without a card; HTML is escaped and unknown sends are not retried', async () => {
+  const f = fixture(); await f.complete(2, '000002', false);
+  f.sent.length = 0;
+  const join = f.message('', 5, { chat: { id: -10010, type: 'supergroup' },
+    new_chat_members: [{ id: 2, first_name: '<Test & Name>' }, { id: 3, first_name: 'Новый' }, { id: 4, is_bot: true }] });
+  await registrationGreeting(f.env, join, f.send);
+  assert.equal(f.sent.length, 2);
+  assert.match(f.sent[0].body.text, /&lt;Test &amp; Name&gt;/);
+  assert.ok(!f.sent[0].body.text.includes('ФИТиП'));
+  let attempts = 0;
+  const failed = { ...join, message_id: 9999, new_chat_members: [{ id: 10, username: 'another' }] };
+  const fail = async () => { attempts++; throw new Error('Unconfirmed Telegram send'); };
+  await registrationGreeting(f.env, failed, fail); await registrationGreeting(f.env, failed, fail);
+  assert.equal(attempts, 1);
 });

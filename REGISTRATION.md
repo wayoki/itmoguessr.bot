@@ -1,10 +1,10 @@
-# Registration and /info
+# Registration, /info and join greetings
 
 Registration is **disabled by default**. Publishing or releasing this code does not authorize or enable collection. The existing game, votes and rating rules are unchanged.
 
 ## Data flow
 
-In private chat: `/register` → processing notice → `/agree` → separate public-card choice (`/public_yes` or `/public_no`) → six fields: six ASCII-digit ISU, short first name, faculty, course 1–4, integer Pro ELO or dash, one cropped myITMO photo. No OCR is performed; the administrator verifies the name and ISU manually. Photos are sent through Telegram file IDs without downloading image bytes to Drive.
+In private chat: `/register` → processing/publication notice → six fields: six ASCII-digit ISU, short first name, faculty, course 1–4, integer Pro ELO or dash, one cropped myITMO photo. No extra confirmation button or public-card question is shown. The first valid ISU response after the notice records the notice text and consent timestamp; public display is included in that notice. No OCR is performed; the administrator verifies the name and ISU manually. Photos are sent through Telegram file IDs without downloading image bytes to Drive.
 
 The bot sends the administrator a protected photo and a separate protected application card with a `tg://user?id=…` profile link and **✅ Добавлен в ИСУ**. Only the **first existing `ADMIN_IDS` entry** can confirm, and only from the associated card in that administrator's private chat. A confirmation marks the application; it does not write to the university's ISU system. Repeated confirmation cannot produce a second approval. `/register` resumes a draft or returns the existing status. `/cancel` deletes an unfinished draft; it does not delete a submitted/approved application or open another one.
 
@@ -14,9 +14,11 @@ Courses advance at 00:00 Moscow time on September 1. The stored academic-year ch
 
 ## Public cards
 
-`/info @username` (including `/info@itmoguessr_bot @username`) works only in the configured club group. It shows **short name, faculty, course and ELO**, only with the member's separate opt-in. ISU, screenshot, consent records and moderation status are never selected for this response. `/info_off` in private chat hides the card immediately; `/info_on` authorizes precisely these four fields. Public-card consent is optional and does not affect the application.
+`/info @username` (including `/info@itmoguessr_bot @username`) works only in the configured club group. It shows **short name, faculty, course and ELO**, after the member has completed registration following the publication notice. ISU, screenshot, consent records and moderation status are never selected for this response. `/info_off` in private chat hides the card and the information in future join greetings immediately; `/info_on` authorizes precisely these four fields. Public display can be disabled without affecting the application.
 
 The lookup rechecks the Telegram member's current username, because usernames can change owners. If Telegram cannot verify the member, the bot withholds the card. The bot must be a group administrator for reliable `getChatMember` access; privacy mode can remain enabled because `/info@itmoguessr_bot` is an explicit bot command. People without a username can register but cannot be looked up by `@username`.
+
+When Telegram delivers a `new_chat_members` service message for the configured club group, the bot posts “У нас пополнение!” with a clickable Telegram identity and the short name, faculty, current course and ELO from the private database. ISU and screenshots are excluded. Hidden or missing cards produce a greeting without those fields. Telegram bots are skipped. The event is deduplicated by chat/message/member; uncertain sends are not blindly repeated. Event keys contain no card contents and expire after seven days. The bot needs permission to send group messages and must receive Telegram's join service messages. Already-posted public greetings are Telegram messages; `/info_off` prevents future disclosure but does not erase existing messages.
 
 ## Storage and activation
 
@@ -34,7 +36,7 @@ Owner setup in private Apps Script properties:
 | `REGISTRATION_PRIVACY_NOTICE` | Owner-approved operator identity/contact, withdrawal/deletion/correction process, access and retention/backup arrangements. No placeholder is supplied. |
 | `REGISTRATION_RETENTION_DAYS` | Owner-approved application lifetime after submission, 1–3650 days. No production default. |
 | `REGISTRATION_SCREENSHOT_HOURS` | Owner-approved maximum pending photo-reference lifetime, 1–48 hours. No production default. |
-| `REGISTRATION_PROCESSING_CONFIRMED` | Set to `v1` only after review of purpose, operator, recipients, restricted script editors, Google/Telegram handling, retention and deletion arrangements. This is an operator attestation, not automatic legal certification. |
+| `REGISTRATION_PROCESSING_CONFIRMED` | Set to `v2` only after review of purpose, operator, recipients, restricted script editors, Google/Telegram handling, retention, deletion, public /info cards and join-greeting arrangements. This is an operator attestation, not automatic legal certification. |
 | `REGISTRATION_FOLDER_ID`, `REGISTRATION_FILE_ID` | Separate empty owner-only folder and SQLite file, created by `prepareRegistrationStorage`. |
 | `REGISTRATION_ENABLED` | Keep `false` until the above has been reviewed and verified; explicitly set `true` to enable collection. |
 

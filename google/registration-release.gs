@@ -66,5 +66,5 @@ function inspectRegistrationConfiguration() {
   if (Object.keys(defaults).length) properties.setProperties(defaults);
   console.log(JSON.stringify({ adminConfigured: Boolean(admin), adminPrivateChat: adminChat?.type === 'private',
     infoChatIsGroup: ['group','supergroup'].includes(club.type), clubChatLinkAvailable: Boolean(chatUrl),
-    processingConfirmed: env.REGISTRATION_PROCESSING_CONFIRMED === 'v1', collectionEnabled: env.REGISTRATION_ENABLED === 'true' }));
+    processingConfirmed: env.REGISTRATION_PROCESSING_CONFIRMED === 'v2', collectionEnabled: env.REGISTRATION_ENABLED === 'true' }));
 }

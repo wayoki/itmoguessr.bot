@@ -168,7 +168,7 @@ test('Google registration persists independently across restarts and serves only
   let privateSqlite = new SQL.Database();
   privateSqlite.run(core.registrationSchema);
   let snapshot;
-  Object.assign(env, { REGISTRATION_ENABLED: 'true', REGISTRATION_PROCESSING_CONFIRMED: 'v1',
+  Object.assign(env, { REGISTRATION_ENABLED: 'true', REGISTRATION_PROCESSING_CONFIRMED: 'v2',
     REGISTRATION_PRIVACY_NOTICE: 'Тестовый оператор; обращение — в личку администратору.',
     REGISTRATION_RETENTION_DAYS: '365', REGISTRATION_SCREENSHOT_HOURS: '24', REGISTRATION_STORAGE_VERIFIED: true,
     REGISTRATION_CHAT_URL: 'https://t.me/test_club', REGISTRATION_CHANNEL_URL: 'https://t.me/test_announcements',
@@ -178,7 +178,7 @@ test('Google registration persists independently across restarts and serves only
   const message = (text, extra = {}) => ({ message_id: mid++, chat: { id: 2, type: 'private' },
     from: { id: 2, username: 'test_player' }, text, ...extra });
   const ctx = { waitUntil: value => value };
-  for (const text of ['/start','/register','/agree','/public_yes','000002','Аня','ФИТиП','2','1250']) core.webhook(env, ctx, request(message(text)));
+  for (const text of ['/start','/register','000002','Аня','ФИТиП','2','1250']) core.webhook(env, ctx, request(message(text)));
   assert.ok(snapshot);
   privateSqlite.close();
   privateSqlite = new SQL.Database(snapshot);

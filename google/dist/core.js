@@ -295,9 +295,10 @@ const regChanges = result => Number(result.meta?.changes ?? result.changes ?? 0)
 const regUsername = value => /^[a-z0-9_]{1,32}$/i.test(value || '') ? value.toLowerCase() : null;
 const regAdmin = env => String(env.ADMIN_IDS || '').split(/[,\s]+/).find(Boolean) || '';
 const regSafe = value => String(value).replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, '').trim();
+const regHtml = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
 const registrationUnavailable = 'Регистрация пока недоступна: администратор должен подтвердить защищённое хранение и порядок обработки данных. Не присылай ИСУ или скриншот. Раунды и /add доступны.';
 function registrationConfigured(env) {
-  return env.REGISTRATION_ENABLED === 'true' && env.REGISTRATION_PROCESSING_CONFIRMED === 'v1' && Boolean(env.REGISTRATION_PRIVACY_NOTICE?.trim()) && /^\d{1,15}$/.test(regAdmin(env)) && Number(regAdmin(env)) > 0 && /^[1-9]\d{0,3}$/.test(String(env.REGISTRATION_RETENTION_DAYS || '')) && Number(env.REGISTRATION_RETENTION_DAYS) <= 3650 && /^(?:[1-9]|[1-3]\d|4[0-8])$/.test(String(env.REGISTRATION_SCREENSHOT_HOURS || '')) && /^https:\/\/t\.me\/[a-zA-Z0-9_+/-]+$/.test(env.REGISTRATION_CHAT_URL || '') && /^https:\/\/t\.me\/[a-zA-Z0-9_]+$/.test(env.REGISTRATION_CHANNEL_URL || '') && /^https:\/\/discord\.gg\/[a-zA-Z0-9-]+$/.test(env.REGISTRATION_DISCORD_URL || '') && Boolean(env.REGISTRATION_INFO_CHAT);
+  return env.REGISTRATION_ENABLED === 'true' && env.REGISTRATION_PROCESSING_CONFIRMED === 'v2' && Boolean(env.REGISTRATION_PRIVACY_NOTICE?.trim()) && /^\d{1,15}$/.test(regAdmin(env)) && Number(regAdmin(env)) > 0 && /^[1-9]\d{0,3}$/.test(String(env.REGISTRATION_RETENTION_DAYS || '')) && Number(env.REGISTRATION_RETENTION_DAYS) <= 3650 && /^(?:[1-9]|[1-3]\d|4[0-8])$/.test(String(env.REGISTRATION_SCREENSHOT_HOURS || '')) && /^https:\/\/t\.me\/[a-zA-Z0-9_+/-]+$/.test(env.REGISTRATION_CHAT_URL || '') && /^https:\/\/t\.me\/[a-zA-Z0-9_]+$/.test(env.REGISTRATION_CHANNEL_URL || '') && /^https:\/\/discord\.gg\/[a-zA-Z0-9-]+$/.test(env.REGISTRATION_DISCORD_URL || '') && Boolean(env.REGISTRATION_INFO_CHAT);
 }
 function registrationReady(env) {
   if (!registrationConfigured(env)) return false;
@@ -326,20 +327,50 @@ function advanceCourses(env, now = regNow()) {
     WHERE course IS NOT NULL AND academic_year<?`, year, year, year, year).run());
 }
 const regPrompts = {
-  consent: 'Для продолжения подтверди согласие командой /agree. Отмена — /cancel.',
-  visibility: 'Разрешаешь показывать имя (короткое, не ФИО), факультет, курс и ELO по /info @username в чате клуба? /public_yes — да; /public_no — нет. На вступление это не влияет. Скрыть позже — /info_off.',
   isu: '1/6. Введи ИСУ: ровно 6 цифр. /cancel — отменить анкету.',
-  name: '2/6. Как тебя зовут? Укажи короткое имя, не полное ФИО. Если разрешил /info, это имя будет видно в чате клуба.',
+  name: '2/6. Как тебя зовут? Укажи короткое имя, не полное ФИО. Это имя будет видно в /info и приветствии в чате клуба. Скрыть карточку — /info_off.',
   faculty: '3/6. Напиши факультет.',
   course: '4/6. Укажи текущий курс: 1, 2, 3 или 4.',
   elo: '5/6. Если играешь в GeoGuessr с Pro, напиши ELO целым числом. Если нет Pro — пришли прочерк «-».',
   screenshot: '6/6. Пришли одно фото скриншота из myITMO, где видны ФИО и ИСУ. Обрежь оценки, документы, контакты и остальные лишние данные. Файл не скачивается ботом; фото передаётся только администратору в личку. /cancel — отменить.'
 };
 function regNotice(env) {
-  return `Данные нужны для проверки принадлежности к ИТМО и ручного внесения в ИСУ клуба ITMOGUESSR*. ИСУ, имя, факультет, курс, ELO и скриншот получит администратор клуба в личной переписке Telegram. Анкета хранится отдельно в закрытом Drive владельца бота; в GitHub, логи, артефакты и публичные таблицы она не отправляется.\n\n${env.REGISTRATION_PRIVACY_NOTICE}\n\nНезавершённая анкета удаляется через 24 часа бездействия; срок остальных анкет — ${env.REGISTRATION_RETENTION_DAYS} дней после отправки. Ссылка на скриншот удаляется после отметки администратора или через ${env.REGISTRATION_SCREENSHOT_HOURS} ч. Бот попробует удалить сообщения с фото, но полное удаление из Telegram и его копий не гарантируется. Публичная карточка /info требует отдельного согласия; ИСУ и скриншот туда не входят. Согласие добровольное; /cancel отменяет незавершённую анкету.\n\n${regPrompts.consent}`;
+  return `Данные нужны для проверки принадлежности к ИТМО и ручного внесения в ИСУ клуба ITMOGUESSR*. ИСУ, имя, факультет, курс, ELO и скриншот получит администратор клуба в личной переписке Telegram. Анкета хранится отдельно в закрытом Drive владельца бота; в GitHub, логи, артефакты и публичные таблицы она не отправляется.\n\nИмя (короткое, не ФИО), факультет, курс и ELO будут видны в чате клуба по /info @username и в приветствии при входе в чат. ИСУ и скриншот остаются приватными. Скрыть публичную карточку и данные в приветствии можно через /info_off.\n\n${env.REGISTRATION_PRIVACY_NOTICE}\n\nНезавершённая анкета удаляется через 24 часа бездействия; срок остальных анкет — ${env.REGISTRATION_RETENTION_DAYS} дней после отправки. Ссылка на скриншот удаляется после отметки администратора или через ${env.REGISTRATION_SCREENSHOT_HOURS} ч. Бот попробует удалить сообщения с фото, но полное удаление из Telegram и его копий не гарантируется.\n\nОтправляя ИСУ в ответ на это уведомление, ты подтверждаешь согласие с описанной обработкой. Отдельная кнопка подтверждения не нужна. /cancel — отменить незавершённую анкету.\n\n${regPrompts.isu}`;
 }
 const regLinks = env => `Ссылки клуба:\nТГ чат: ${env.REGISTRATION_CHAT_URL}\nТГ канал: ${env.REGISTRATION_CHANNEL_URL}\nDiscord: ${env.REGISTRATION_DISCORD_URL}`;
 const regStatus = row => row.status === 'approved' ? '✅ Добавлен в ИСУ.' : 'Заявка сохранена и ожидает отметки администратора. Повторная заявка не создаётся.';
+function registrationClubChat(env, chat) {
+  const target = String(env.REGISTRATION_INFO_CHAT);
+  return ['group', 'supergroup'].includes(chat.type) && (String(chat.id) === target || target.startsWith('@') && regUsername(chat.username) === target.slice(1).toLowerCase());
+}
+function registrationGreeting(env, message, send) {
+  if (!message.new_chat_members?.length || !Number.isSafeInteger(message.message_id) || !registrationClubChat(env, message.chat) || !unwrap(registrationReady(env))) return;
+  try {
+    unwrap(advanceCourses(env));
+    for (const member of message.new_chat_members) {
+      if (member.is_bot || !Number.isSafeInteger(member.id)) continue;
+      unwrap(syncRegistrationUsername(env, member));
+      const saved = unwrap(rq(env, `INSERT OR IGNORE INTO registration_welcomes(chat,message,user,created,status)
+        VALUES(?,?,?,?,'sending')`, message.chat.id, message.message_id, member.id, regNow()).run());
+      if (!regChanges(saved)) continue;
+      const row = unwrap(rq(env, `SELECT name,faculty,course,elo FROM registrations
+        WHERE user=? AND public_profile=1 AND status IN ('submitted','approved')`, member.id).first());
+      const label = member.username ? '@' + member.username : member.first_name || 'новый участник';
+      const info = row ? `Информация:\nИмя: ${regHtml(row.name)}\nФакультет: ${regHtml(row.faculty)}\nКурс: ${regHtml(row.course)}\nЭло: ${row.elo ?? '—'}` : 'Публичная информация пока недоступна. Регистрация — /register в личке бота.';
+      let state = 'sent';
+      try {
+        unwrap(send(env, 'sendMessage', {
+          chat_id: message.chat.id,
+          parse_mode: 'HTML',
+          text: `У нас пополнение!\nПривет, <a href="tg://user?id=${member.id}">${regHtml(label)}</a>!\n\n${info}`
+        }));
+      } catch {
+        state = 'uncertain';
+      }
+      unwrap(rq(env, 'UPDATE registration_welcomes SET status=? WHERE chat=? AND message=? AND user=?', state, message.chat.id, message.message_id, member.id).run());
+    }
+  } catch {}
+}
 function syncRegistrationUsername(env, from) {
   const username = regUsername(from.username);
   const current = unwrap(rq(env, 'SELECT username FROM registrations WHERE user=?', from.id).first());
@@ -362,8 +393,7 @@ function registrationInvite(env, user) {
   }
 }
 function registrationInfo(env, message, args, send) {
-  const target = String(env.REGISTRATION_INFO_CHAT);
-  const inClub = ['group', 'supergroup'].includes(message.chat.type) && (String(message.chat.id) === target || target.startsWith('@') && regUsername(message.chat.username) === target.slice(1).toLowerCase());
+  const inClub = registrationClubChat(env, message.chat);
   if (!inClub) return {
     text: 'Команда /info доступна в общем чате клуба.'
   };
@@ -397,7 +427,7 @@ function registrationInfo(env, message, args, send) {
   };
 }
 function registrationMessage(env, message, command, args, send) {
-  const explicit = ['/register', '/agree', '/public_yes', '/public_no', '/privacy', '/info', '/info_on', '/info_off', '/registration_retry'].includes(command);
+  const explicit = ['/register', '/privacy', '/info', '/info_on', '/info_off', '/registration_retry'].includes(command);
   if (message.location || command && !explicit && !['/add', '/done', '/cancel'].includes(command)) return null;
   if (message.chat.type !== 'private' && command !== '/info') return null;
   if (!unwrap(registrationReady(env))) return explicit ? {
@@ -417,8 +447,8 @@ function registrationMessage(env, message, command, args, send) {
       text: regNotice(env)
     };
     if (command === '/info_off' || command === '/info_on') {
-      if (!row?.consent_at) return {
-        text: 'Сначала пройди /register.'
+      if (!row) return {
+        text: 'Сначала начни /register.'
       };
       unwrap(rq(env, 'UPDATE registrations SET public_profile=?,public_consent_at=? WHERE user=?', command === '/info_on' ? 1 : 0, now, user).run());
       return {
@@ -439,12 +469,12 @@ function registrationMessage(env, message, command, args, send) {
         text: 'Сначала заверши добавление панорам командой /done, затем /register.'
       };
       if (!row) {
-        unwrap(rq(env, `INSERT INTO registrations(user,id,username,last_message,created,updated)
-          VALUES(?,?,?,?,?,?) ON CONFLICT(user) DO NOTHING`, user, crypto.randomUUID(), regUsername(message.from.username), mid, now, now).run());
+        unwrap(rq(env, `INSERT INTO registrations(user,id,username,last_message,created,updated,notice)
+          VALUES(?,?,?,?,?,?,?) ON CONFLICT(user) DO NOTHING`, user, crypto.randomUUID(), regUsername(message.from.username), mid, now, now, regNotice(env)).run());
         row = unwrap(rq(env, 'SELECT * FROM registrations WHERE user=?', user).first());
       }
       return {
-        text: row.step === 'consent' ? regNotice(env) : regPrompts[row.step]
+        text: row.step === 'isu' ? row.notice : regPrompts[row.step]
       };
     }
     if (!row || row.status !== 'draft') return explicit ? {
@@ -463,7 +493,7 @@ function registrationMessage(env, message, command, args, send) {
     if (command === '/add') return {
       text: 'Сначала заверши регистрацию или отмени анкету через /cancel, затем /add.'
     };
-    if (command && !['/agree', '/public_yes', '/public_no'].includes(command)) return null;
+    if (command) return null;
     if (!Number.isSafeInteger(mid) || mid <= row.last_message) return {
       text: 'Это сообщение уже обработано. ' + regPrompts[row.step]
     };
@@ -476,18 +506,14 @@ function registrationMessage(env, message, command, args, send) {
     let fields = {},
       next;
     const text = regSafe(message.text || '');
-    if (row.step === 'consent' && command === '/agree') fields = {
-      consent_at: now,
-      notice: regNotice(env)
-    }, next = 'visibility';else if (row.step === 'visibility' && ['/public_yes', '/public_no'].includes(command)) fields = {
-      public_profile: command === '/public_yes' ? 1 : 0,
-      public_consent_at: now
-    }, next = 'isu';else if (!command && row.step === 'isu' && /^[0-9]{6}$/.test(text)) {
+    if (!command && row.step === 'isu' && /^[0-9]{6}$/.test(text)) {
       if (unwrap(rq(env, 'SELECT 1 FROM registrations WHERE isu=? AND user<>?', text, user).first())) return {
         text: 'Этот ИСУ уже занят заявкой. Проверь номер или свяжись с администратором. ' + regPrompts.isu
       };
       fields = {
-        isu: text
+        isu: text,
+        consent_at: now,
+        public_consent_at: now
       };
       next = 'name';
     } else if (!command && row.step === 'name' && text.length >= 1 && text.length <= 60) fields = {
@@ -667,6 +693,7 @@ function registrationMaintenance(env, send, now = regNow()) {
   const pending = unwrap(rq(env, `SELECT id FROM registrations WHERE status='submitted' AND
     (photo_delivery='ready' OR (photo_delivery='sent' AND card_delivery='ready')) LIMIT 3`).all());
   for (const row of pending.results) unwrap(deliverRegistration(env, row.id, send));
+  unwrap(rq(env, 'DELETE FROM registration_welcomes WHERE created<?', now - 7 * 86400).run());
 }
 const game = {
   bot: "itmoguessr_bot",
@@ -1843,6 +1870,10 @@ function webhook(env, ctx, request) {
   }
   const message = update.message;
   if (!message?.chat || !Number.isSafeInteger(message.from?.id)) return okay();
+  if (message.new_chat_members) {
+    unwrap(registrationGreeting(env, message, telegram));
+    return okay();
+  }
   const user = message.from.id;
   const [raw, ...tokens] = (message.text || "").trim().split(/\s+/);
   const args = tokens.join(" ");
@@ -2123,5 +2154,5 @@ function appsScriptSchedule(request, env) {
   unwrap(unwrap(gasAll(work)));
   return okay();
 }
-return { coordinates, filenameLocation, filenameCoordinates, score, activeSlots, remainingWeekSlots, weekCoverage, weekCoverageText, weeklyWindow, monthlyWindow, leaderboard, weeklySummary, monthlySummary, publish, tick, webhook, inventory, scanLocations, mediaMetadata, driveToken, resetTestRounds, GoogleDatabase, migrateCommunityPanoramas, registrationConfigured, registrationMaintenance, academicYear, advancedCourse, registrationSchema: "-- Separate private database. NEVER include this in the game database/export.\nPRAGMA secure_delete=ON;\nCREATE TABLE IF NOT EXISTS registration_starts (user INTEGER PRIMARY KEY);\nCREATE TABLE IF NOT EXISTS registrations (\n  user INTEGER PRIMARY KEY,\n  id TEXT NOT NULL UNIQUE,\n  username TEXT UNIQUE,\n  isu TEXT UNIQUE CHECK(isu IS NULL OR (length(isu)=6 AND isu NOT GLOB '*[^0-9]*')),\n  name TEXT, faculty TEXT,\n  course TEXT CHECK(course IS NULL OR course IN ('1','2','3','4','?')),\n  academic_year INTEGER,\n  elo INTEGER CHECK(elo IS NULL OR elo BETWEEN 0 AND 99999),\n  step TEXT NOT NULL DEFAULT 'consent',\n  status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft','submitted','approved')),\n  consent_at INTEGER, notice TEXT,\n  public_profile INTEGER NOT NULL DEFAULT 0 CHECK(public_profile IN (0,1)),\n  public_consent_at INTEGER,\n  last_message INTEGER NOT NULL,\n  created INTEGER NOT NULL, updated INTEGER NOT NULL,\n  submitted_at INTEGER,\n  screenshot_file_id TEXT, screenshot_message INTEGER, screenshot_at INTEGER,\n  admin_id INTEGER,\n  photo_delivery TEXT NOT NULL DEFAULT 'ready' CHECK(photo_delivery IN ('ready','sending','sent','uncertain')),\n  card_delivery TEXT NOT NULL DEFAULT 'ready' CHECK(card_delivery IN ('ready','sending','sent','uncertain')),\n  admin_photo INTEGER, admin_card INTEGER,\n  approved_at INTEGER, approved_by INTEGER,\n  cleanup_state TEXT NOT NULL DEFAULT 'none'\n);\n" };
+return { coordinates, filenameLocation, filenameCoordinates, score, activeSlots, remainingWeekSlots, weekCoverage, weekCoverageText, weeklyWindow, monthlyWindow, leaderboard, weeklySummary, monthlySummary, publish, tick, webhook, inventory, scanLocations, mediaMetadata, driveToken, resetTestRounds, GoogleDatabase, migrateCommunityPanoramas, registrationConfigured, registrationMaintenance, academicYear, advancedCourse, registrationSchema: "-- Separate private database. NEVER include this in the game database/export.\nPRAGMA secure_delete=ON;\nCREATE TABLE IF NOT EXISTS registration_starts (user INTEGER PRIMARY KEY);\nCREATE TABLE IF NOT EXISTS registrations (\n  user INTEGER PRIMARY KEY,\n  id TEXT NOT NULL UNIQUE,\n  username TEXT UNIQUE,\n  isu TEXT UNIQUE CHECK(isu IS NULL OR (length(isu)=6 AND isu NOT GLOB '*[^0-9]*')),\n  name TEXT, faculty TEXT,\n  course TEXT CHECK(course IS NULL OR course IN ('1','2','3','4','?')),\n  academic_year INTEGER,\n  elo INTEGER CHECK(elo IS NULL OR elo BETWEEN 0 AND 99999),\n  step TEXT NOT NULL DEFAULT 'isu',\n  status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft','submitted','approved')),\n  consent_at INTEGER, notice TEXT,\n  public_profile INTEGER NOT NULL DEFAULT 1 CHECK(public_profile IN (0,1)),\n  public_consent_at INTEGER,\n  last_message INTEGER NOT NULL,\n  created INTEGER NOT NULL, updated INTEGER NOT NULL,\n  submitted_at INTEGER,\n  screenshot_file_id TEXT, screenshot_message INTEGER, screenshot_at INTEGER,\n  admin_id INTEGER,\n  photo_delivery TEXT NOT NULL DEFAULT 'ready' CHECK(photo_delivery IN ('ready','sending','sent','uncertain')),\n  card_delivery TEXT NOT NULL DEFAULT 'ready' CHECK(card_delivery IN ('ready','sending','sent','uncertain')),\n  admin_photo INTEGER, admin_card INTEGER,\n  approved_at INTEGER, approved_by INTEGER,\n  cleanup_state TEXT NOT NULL DEFAULT 'none'\n);\nCREATE TABLE IF NOT EXISTS registration_welcomes (\n  chat INTEGER NOT NULL, message INTEGER NOT NULL, user INTEGER NOT NULL,\n  created INTEGER NOT NULL, status TEXT NOT NULL CHECK(status IN ('sending','sent','uncertain')),\n  PRIMARY KEY(chat,message,user)\n);\n" };
 }
