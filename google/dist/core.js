@@ -377,6 +377,17 @@ function registrationAccess(env, user) {
   }
 }
 const registrationAccessPrompt = 'Для доступа к боту и/или регистрации в клубе ITMOGUESSR* нужна верификация. Напиши /register в личном чате бота. Если заявка уже отправлена — ожидай верификации.';
+function registrationDeniedPrompt(env, user) {
+  if (!unwrap(registrationReady(env))) return 'Сейчас не удалось проверить статус верификации. Попробуйте позже.';
+  try {
+    const row = unwrap(rq(env, 'SELECT status FROM registrations WHERE user=?', user).first());
+    if (row?.status === 'submitted') return 'Вы ещё не прошли верификацию. Ваша заявка уже отправлена. Ожидайте подтверждения администратора.';
+    if (row?.status === 'draft') return 'Вы ещё не завершили регистрацию. Продолжить заполнение анкеты — /register.';
+    return registrationAccessPrompt;
+  } catch {
+    return 'Сейчас не удалось проверить статус верификации. Попробуйте позже.';
+  }
+}
 function registrationClubChat(env, chat) {
   const target = String(env.REGISTRATION_INFO_CHAT);
   return ['group', 'supergroup'].includes(chat.type) && (String(chat.id) === target || target.startsWith('@') && regUsername(chat.username) === target.slice(1).toLowerCase());
@@ -1962,7 +1973,7 @@ function webhook(env, ctx, request) {
     if (!unwrap(registrationAccess(env, update.callback_query.from?.id))) return Response.json({
       method: 'answerCallbackQuery',
       callback_query_id: update.callback_query.id,
-      text: 'Сначала пройди /register и дождись одобрения заявки.'
+      text: unwrap(registrationDeniedPrompt(env, update.callback_query.from?.id)).slice(0, 200)
     });
     return panoramaVote(env, update.callback_query, update.update_id);
   }
@@ -1978,7 +1989,7 @@ function webhook(env, ctx, request) {
   if (raw.startsWith('/') && raw.includes('@') && raw.split('@')[1].toLowerCase() !== game.bot) return okay();
   const command = raw.startsWith("/") ? raw.split("@")[0].toLowerCase() : "";
   const access = unwrap(registrationAccess(env, user));
-  if (!access && command === '/info') return reply(message, registrationAccessPrompt);
+  if (!access && command === '/info') return reply(message, unwrap(registrationDeniedPrompt(env, user)));
   const registration = unwrap(registrationMessage(env, message, command, args, telegram));
   if (registration) return Response.json({
     method: 'sendMessage',
@@ -1991,7 +2002,7 @@ function webhook(env, ctx, request) {
       reply_markup: registration.reply_markup || registrationKeyboard(registration.text)
     } : {})
   });
-  if (!access && !['/cancel', '/done'].includes(command)) return message.chat.type === 'private' || command ? reply(message, registrationAccessPrompt) : okay();
+  if (!access && !['/cancel', '/done'].includes(command)) return message.chat.type === 'private' || command ? reply(message, unwrap(registrationDeniedPrompt(env, user))) : okay();
   if (message.chat.type !== 'private') return okay();
   if (["/moderation", "/mute", "/unmute"].includes(command)) return admin(env, ctx, message, command, args, update.update_id);
   const addition = unwrap(addLocation(env, message, command, locationPoint, weekCoverageText));

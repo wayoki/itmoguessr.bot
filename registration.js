@@ -83,6 +83,15 @@ export async function registrationAccess(env, user) {
   catch { return false; }
 }
 export const registrationAccessPrompt = 'Для доступа к боту и/или регистрации в клубе ITMOGUESSR* нужна верификация. Напиши /register в личном чате бота. Если заявка уже отправлена — ожидай верификации.';
+export async function registrationDeniedPrompt(env, user) {
+  if (!await registrationReady(env)) return 'Сейчас не удалось проверить статус верификации. Попробуйте позже.';
+  try {
+    const row = await rq(env,'SELECT status FROM registrations WHERE user=?',user).first();
+    if (row?.status === 'submitted') return 'Вы ещё не прошли верификацию. Ваша заявка уже отправлена. Ожидайте подтверждения администратора.';
+    if (row?.status === 'draft') return 'Вы ещё не завершили регистрацию. Продолжить заполнение анкеты — /register.';
+    return registrationAccessPrompt;
+  } catch { return 'Сейчас не удалось проверить статус верификации. Попробуйте позже.'; }
+}
 function registrationClubChat(env, chat) {
   const target = String(env.REGISTRATION_INFO_CHAT);
   return ['group','supergroup'].includes(chat.type) &&

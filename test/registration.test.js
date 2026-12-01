@@ -290,7 +290,7 @@ test('required registration blocks game commands and voting until approval, whil
   for(const text of ['ФИТИП','2','1200'])await f.route(f.message(text));await f.route(f.message('',2,{photo:[{file_id:'test-photo'}]}));
   assert.equal(await registrationAccess(f.env,2),false);
   const voteRequest = new Request('https://bot.example/telegram',{method:'POST',headers:{'X-Telegram-Bot-Api-Secret-Token':'test-secret'},body:JSON.stringify({update_id:500,callback_query:{id:'vote',from:{id:2},data:'panorama_vote:1:1'}})});
-  assert.match((await (await worker.fetch(voteRequest,f.env,{waitUntil(){}})).json()).text,/дождись одобрения/);
+  assert.match((await (await worker.fetch(voteRequest,f.env,{waitUntil(){}})).json()).text,/Ожидайте подтверждения/);
   const row=f.privateSql.prepare('SELECT * FROM registrations WHERE user=2').get();
   await registrationCallback(f.env,f.callback(row),f.send);
   assert.equal(await registrationAccess(f.env,2),true);
@@ -371,4 +371,20 @@ test('new admin request is exactly one photo and caption, with no request number
  const row=f.privateSql.prepare('SELECT * FROM registrations').get();
  assert.ok(!post.body.caption.includes(row.id));assert.ok(!post.body.caption.includes('Заявка:'));
  assert.equal(row.admin_photo,row.admin_card);assert.ok(post.body.caption.length<1024);
+});
+
+
+test('submitted applicants see a waiting status on start and round links without a register invitation',async()=>{
+ const f=fixture();f.env.REGISTRATION_REQUIRED='true';await f.complete();
+ const call=async message=>{const response=await worker.fetch(new Request('https://bot.example/telegram',{method:'POST',headers:{'X-Telegram-Bot-Api-Secret-Token':'test-secret'},body:JSON.stringify({update_id:message.message_id,message})}),f.env,{waitUntil(){}});return response.json();};
+ for(const text of ['/start','/start round_v2_1','/info @test_2']){
+  const response=await call(f.message(text));
+  assert.match(response.text,/ещё не прошли верификацию/);assert.match(response.text,/заявка уже отправлена/);assert.ok(!response.text.includes('/register'));
+ }
+ assert.equal(f.gameSql.prepare('SELECT COUNT(*) AS n FROM selected').get().n,0);
+ const fresh=await call(f.message('/start',3));assert.match(fresh.text,/\/register/);
+ await f.route(f.message('/register',3));
+ const draft=await call(f.message('/start',3));assert.match(draft.text,/не завершили регистрацию/);
+ const row=f.privateSql.prepare('SELECT * FROM registrations WHERE user=2').get();await registrationCallback(f.env,f.callback(row),f.send);
+ const approved=await call(f.message('/start'));assert.match(approved.text,/Открой раунд/);
 });

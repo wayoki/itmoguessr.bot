@@ -1,5 +1,5 @@
 import { addLocation, telegramLocation, telegramInventory, telegramQueuePoints, uploadOwner, isPanoramaAdmin } from "./locations-add.js";
-import { registrationMessage, registrationCallback, registrationInvite, registrationMaintenance, registrationGreeting, registrationAccess, registrationAccessPrompt, registrationKeyboard } from "./registration.js";
+import { registrationMessage, registrationCallback, registrationInvite, registrationMaintenance, registrationGreeting, registrationAccess, registrationDeniedPrompt, registrationKeyboard } from "./registration.js";
 
 const game = {
   bot: "itmoguessr_bot",
@@ -1065,7 +1065,7 @@ async function webhook(env, ctx, request) {
   if (update.callback_query) {
     const registration = await registrationCallback(env, update.callback_query, telegram);
     if (registration) return Response.json(registration);
-    if (!await registrationAccess(env, update.callback_query.from?.id)) return Response.json({ method: 'answerCallbackQuery', callback_query_id: update.callback_query.id, text: 'Сначала пройди /register и дождись одобрения заявки.' });
+    if (!await registrationAccess(env, update.callback_query.from?.id)) return Response.json({ method: 'answerCallbackQuery', callback_query_id: update.callback_query.id, text: (await registrationDeniedPrompt(env,update.callback_query.from?.id)).slice(0,200) });
     return panoramaVote(env, update.callback_query, update.update_id);
   }
   const message = update.message;
@@ -1080,12 +1080,12 @@ async function webhook(env, ctx, request) {
   if (raw.startsWith('/') && raw.includes('@') && raw.split('@')[1].toLowerCase() !== game.bot) return okay();
   const command = raw.startsWith("/") ? raw.split("@")[0].toLowerCase() : "";
   const access = await registrationAccess(env, user);
-  if (!access && command === '/info') return reply(message, registrationAccessPrompt);
+  if (!access && command === '/info') return reply(message, await registrationDeniedPrompt(env,user));
   const registration = await registrationMessage(env, message, command, args, telegram);
   if (registration) return Response.json({ method: 'sendMessage', chat_id: message.chat.id, text: registration.text,
     ...(registration.parse_mode ? {parse_mode:registration.parse_mode} : {}),
     ...(message.chat.type === 'private' ? {reply_markup: registration.reply_markup || registrationKeyboard(registration.text)} : {}) });
-  if (!access && !['/cancel','/done'].includes(command)) return message.chat.type === 'private' || command ? reply(message, registrationAccessPrompt) : okay();
+  if (!access && !['/cancel','/done'].includes(command)) return message.chat.type === 'private' || command ? reply(message, await registrationDeniedPrompt(env,user)) : okay();
   if (message.chat.type !== 'private') return okay();
   if (["/moderation", "/mute", "/unmute"].includes(command)) return admin(env, ctx, message, command, args, update.update_id);
   const addition = await addLocation(env, message, command, locationPoint, weekCoverageText);
