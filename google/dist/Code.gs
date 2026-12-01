@@ -115,14 +115,42 @@ function googleRuntime_() {
   }
   env.MEDIA = { get: () => { throw new Error('Upload videos directly to the bot with /add'); } };
   if (!env.DRIVE_SERVICE_ACCOUNT) env.DRIVE_SERVICE_ACCOUNT = '';
-  return { env, core, sqlite, persist };
+  let registrationSqlite;
+  env.openRegistration = () => {
+    if (env.REGISTRATION_DB) return env.REGISTRATION_DB;
+    if (!core.registrationConfigured || !core.registrationConfigured(env) || !env.REGISTRATION_FILE_ID || !env.REGISTRATION_FOLDER_ID ||
+        env.REGISTRATION_FILE_ID === env.DATA_FILE_ID) throw new Error('Registration is not configured');
+    assertPrivateRegistrationFile_(env.REGISTRATION_FOLDER_ID, true);
+    assertPrivateRegistrationFile_(env.REGISTRATION_FILE_ID, false, env.REGISTRATION_FOLDER_ID);
+    registrationSqlite = new SQL.Database(Uint8Array.from(Utilities.base64Decode(driveRead_(env.REGISTRATION_FILE_ID).getContentText())));
+    registrationSqlite.run(core.registrationSchema);
+    const privatePersist = bytes => {
+      assertPrivateRegistrationFile_(env.REGISTRATION_FILE_ID, false, env.REGISTRATION_FOLDER_ID);
+      const text = Utilities.base64Encode(bytesSigned_(bytes));
+      if (text.length > 8000000) throw new Error('Private registration storage size limit');
+      driveWrite_(env.REGISTRATION_FILE_ID, text);
+    };
+    env.REGISTRATION_DB = new core.GoogleDatabase(registrationSqlite, privatePersist, false);
+    env.REGISTRATION_STORAGE_VERIFIED = true;
+    return env.REGISTRATION_DB;
+  };
+  return { env, core, sqlite, persist, closeRegistration: () => { if (registrationSqlite) registrationSqlite.close(); } };
+}
+function assertPrivateRegistrationFile_(id, folder, parent) {
+  const path = 'drive/v3/files/' + encodeURIComponent(id);
+  const meta = JSON.parse(driveRequest_('get', path + '?fields=ownedByMe,trashed,mimeType,parents,driveId').getContentText());
+  if (!meta.ownedByMe || meta.trashed || meta.driveId || (folder && meta.mimeType !== 'application/vnd.google-apps.folder') ||
+      (parent && (!meta.parents || meta.parents.length !== 1 || meta.parents[0] !== parent))) throw new Error('Registration storage is not private');
+  const permissions = JSON.parse(driveRequest_('get', path + '/permissions?fields=permissions(type,role),nextPageToken&pageSize=100').getContentText());
+  if (permissions.nextPageToken || permissions.permissions?.length !== 1 ||
+      permissions.permissions[0].type !== 'user' || permissions.permissions[0].role !== 'owner') throw new Error('Registration storage has additional access');
 }
 function withGoogleRuntime_(action) {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(10000)) throw new Error('Bot is busy; retry the request');
   let runtime;
   try { runtime = googleRuntime_(); return action(runtime); }
-  finally { if (runtime) runtime.sqlite.close(); lock.releaseLock(); }
+  finally { if (runtime) { runtime.closeRegistration(); runtime.sqlite.close(); } lock.releaseLock(); }
 }
 function verifyGoogleBot() {
   return withGoogleRuntime_(runtime => {
