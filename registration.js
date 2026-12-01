@@ -11,9 +11,9 @@ export const registrationUnavailable = 'Регистрация пока недо
 export function registrationConfigured(env) {
   return env.REGISTRATION_ENABLED === 'true' && env.REGISTRATION_PROCESSING_CONFIRMED === 'v2' &&
     Boolean(env.REGISTRATION_PRIVACY_NOTICE?.trim()) && /^\d{1,15}$/.test(regAdmin(env)) && Number(regAdmin(env)) > 0 &&
-    /^[1-9]\d{0,3}$/.test(String(env.REGISTRATION_RETENTION_DAYS || '')) &&
-    Number(env.REGISTRATION_RETENTION_DAYS) <= 3650 &&
-    /^(?:[1-9]|[1-3]\d|4[0-8])$/.test(String(env.REGISTRATION_SCREENSHOT_HOURS || '')) &&
+    (env.REGISTRATION_RETENTION_POLICY === 'until_withdrawal' ||
+      (/^[1-9]\d{0,3}$/.test(String(env.REGISTRATION_RETENTION_DAYS || '')) && Number(env.REGISTRATION_RETENTION_DAYS) <= 3650)) &&
+    (env.REGISTRATION_SCREENSHOT_POLICY === 'after_approval' || /^(?:[1-9]|[1-3]\d|4[0-8])$/.test(String(env.REGISTRATION_SCREENSHOT_HOURS || ''))) &&
     /^https:\/\/t\.me\/[a-zA-Z0-9_+/-]+$/.test(env.REGISTRATION_CHAT_URL || '') &&
     /^https:\/\/t\.me\/[a-zA-Z0-9_]+$/.test(env.REGISTRATION_CHANNEL_URL || '') &&
     /^https:\/\/discord\.gg\/[a-zA-Z0-9-]+$/.test(env.REGISTRATION_DISCORD_URL || '') &&
@@ -33,6 +33,10 @@ export function academicYear(now = regNow()) {
   return date.getUTCFullYear() - (date.getUTCMonth() < 8 ? 1 : 0);
 }
 export function advancedCourse(course, fromYear, now = regNow()) {
+  if (/^[12] магистр$/.test(String(course))) {
+    const value = Number(course[0]) + Math.max(0, academicYear(now) - fromYear);
+    return value > 2 ? '?' : `${value} магистр`;
+  }
   if (course === '?' || !/^[1-4]$/.test(String(course))) return '?';
   const value = Number(course) + Math.max(0, academicYear(now) - fromYear);
   return value > 4 ? '?' : String(value);
@@ -41,24 +45,42 @@ export async function advanceCourses(env, now = regNow()) {
   const year = academicYear(now);
   if (!await rq(env, 'SELECT 1 FROM registrations WHERE course IS NOT NULL AND academic_year<? LIMIT 1', year).first()) return;
   await rq(env, `UPDATE registrations SET course=CASE
-    WHEN course='?' OR CAST(course AS INTEGER)+(?-academic_year)>4 THEN '?'
-    ELSE CAST(CAST(course AS INTEGER)+(?-academic_year) AS TEXT) END, academic_year=?
-    WHERE course IS NOT NULL AND academic_year<?`, year, year, year, year).run();
+    WHEN course LIKE '% магистр' THEN CASE WHEN CAST(course AS INTEGER)+(CAST(? AS INTEGER)-academic_year)>2 THEN '?'
+      ELSE CAST(CAST(course AS INTEGER)+(CAST(? AS INTEGER)-academic_year) AS TEXT)||' магистр' END
+    WHEN course='?' OR CAST(course AS INTEGER)+(CAST(? AS INTEGER)-academic_year)>4 THEN '?'
+    ELSE CAST(CAST(course AS INTEGER)+(CAST(? AS INTEGER)-academic_year) AS TEXT) END, academic_year=?
+    WHERE course IS NOT NULL AND academic_year<?`, year, year, year, year, year, year).run();
 }
 
 const regPrompts = {
-  isu: '1/6. Введи ИСУ: ровно 6 цифр. /cancel — отменить анкету.',
-  name: '2/6. Как тебя зовут? Укажи короткое имя, не полное ФИО. Это имя будет видно в /info и приветствии в чате клуба. Скрыть карточку — /info_off.',
-  faculty: '3/6. Напиши факультет.',
-  course: '4/6. Укажи текущий курс: 1, 2, 3 или 4.',
-  elo: '5/6. Если играешь в GeoGuessr с Pro, напиши ELO целым числом. Если нет Pro — пришли прочерк «-».',
+  isu: 'Введи ИСУ: ровно 6 цифр. Если ты не из ИТМО — пришли прочерк «-». /cancel — отменить анкету.',
+  name: 'Как тебя зовут? Укажи короткое имя, не полное ФИО. Это имя будет видно в /info и приветствии в чате клуба. Скрыть карточку — /info_off.',
+  faculty: '3/6. Напиши факультет КАПСОМ (заглавными буквами).',
+  course: '4/6. Выбери текущий курс: 1, 2, 3 или 4, 1 магистр, 2 магистр.',
+  elo: 'Если играешь в GeoGuessr с Pro, напиши ELO целым числом. Если нет Pro — пришли прочерк «-».',
   screenshot: '6/6. Пришли одно фото скриншота из myITMO, где видны ФИО и ИСУ. Обрежь оценки, документы, контакты и остальные лишние данные. Файл не скачивается ботом; фото передаётся только администратору в личку. /cancel — отменить.',
 };
+export function registrationKeyboard(text) {
+  return text === regPrompts.course ? { keyboard: [
+    [{text:'1'},{text:'2'},{text:'3'},{text:'4'}],
+    [{text:'1 магистр'},{text:'2 магистр'}],
+  ], resize_keyboard: true, one_time_keyboard: true } : { remove_keyboard: true };
+}
 function regNotice(env) {
-  return `Данные нужны для проверки принадлежности к ИТМО и ручного внесения в ИСУ клуба ITMOGUESSR*. ИСУ, имя, факультет, курс, ELO и скриншот получит администратор клуба в личной переписке Telegram. Анкета хранится отдельно в закрытом Drive владельца бота; в GitHub, логи, артефакты и публичные таблицы она не отправляется.\n\nИмя (короткое, не ФИО), факультет, курс и ELO будут видны в чате клуба по /info @username и в приветствии при входе в чат. ИСУ и скриншот остаются приватными. Скрыть публичную карточку и данные в приветствии можно через /info_off.\n\n${env.REGISTRATION_PRIVACY_NOTICE}\n\nНезавершённая анкета удаляется через 24 часа бездействия; срок остальных анкет — ${env.REGISTRATION_RETENTION_DAYS} дней после отправки. Ссылка на скриншот удаляется после отметки администратора или через ${env.REGISTRATION_SCREENSHOT_HOURS} ч. Бот попробует удалить сообщения с фото, но полное удаление из Telegram и его копий не гарантируется.\n\nОтправляя ИСУ в ответ на это уведомление, ты подтверждаешь согласие с описанной обработкой. Отдельная кнопка подтверждения не нужна. /cancel — отменить незавершённую анкету.\n\n${regPrompts.isu}`;
+  const retention = env.REGISTRATION_RETENTION_POLICY === 'until_withdrawal' ? 'Анкета хранится до запроса удаления.' : `Срок остальных анкет — ${env.REGISTRATION_RETENTION_DAYS} дней после отправки.`;
+  const screenshot = env.REGISTRATION_SCREENSHOT_POLICY === 'after_approval' ? 'Ссылка на скриншот удаляется после одобрения заявки.' : `Ссылка на скриншот удаляется после одобрения заявки или через ${env.REGISTRATION_SCREENSHOT_HOURS} ч.`;
+  return `Данные нужны для вступления в клуб ITMOGUESSR*, проверки принадлежности к ИТМО (для студентов ИТМО) и ручного внесения в ИСУ клуба. ИСУ, имя, факультет, курс, ELO и скриншот, если они нужны для твоей анкеты, получит администратор клуба в личной переписке Telegram. Анкета хранится отдельно в закрытом Drive владельца бота; в GitHub, логи, артефакты и публичные таблицы она не отправляется.\n\nИмя (короткое, не ФИО), факультет, курс и ELO будут видны в чате клуба по /info @username и в приветствии при входе в чат. ИСУ и скриншот остаются приватными. Скрыть публичную карточку и данные в приветствии можно через /info_off.\n\n${env.REGISTRATION_PRIVACY_NOTICE}\n\nНезавершённая анкета удаляется через 24 часа бездействия. ${retention} ${screenshot} Бот попробует удалить сообщения с фото, но полное удаление из Telegram и его копий не гарантируется.\n\nОтправляя ИСУ или прочерк в ответ на это уведомление, ты подтверждаешь согласие с описанной обработкой. Отдельная кнопка подтверждения не нужна. /cancel — отменить незавершённую анкету. Доступ к функциям бота откроется после одобрения заявки.\n\n${regPrompts.isu}`;
 }
 const regLinks = env => `Ссылки клуба:\nТГ чат: ${env.REGISTRATION_CHAT_URL}\nТГ канал: ${env.REGISTRATION_CHANNEL_URL}\nDiscord: ${env.REGISTRATION_DISCORD_URL}`;
-const regStatus = row => row.status === 'approved' ? '✅ Добавлен в ИСУ.' : 'Заявка сохранена и ожидает отметки администратора. Повторная заявка не создаётся.';
+const regStatus = row => row.status === 'approved' ? '✅ Заявка одобрена. Доступ к боту открыт.' : 'Заявка сохранена и ожидает одобрения администратора. До одобрения функции бота недоступны. Повторная заявка не создаётся.';
+export async function registrationAccess(env, user) {
+  const privileged = String(env.ADMIN_IDS || '').split(/[,\s]+/).includes(String(user)) || String(env.LOCATION_OWNER_ID || '') === String(user);
+  if (privileged || env.REGISTRATION_ENABLED !== 'true' || env.REGISTRATION_REQUIRED !== 'true') return true;
+  if (!await registrationReady(env)) return false;
+  try { return Boolean(await rq(env, "SELECT 1 FROM registrations WHERE user=? AND status='approved'", user).first()); }
+  catch { return false; }
+}
+export const registrationAccessPrompt = 'Для доступа к боту нужна одобренная регистрация. Напиши /register в личном чате бота. Если заявка уже отправлена — дождись одобрения администратора.';
 function registrationClubChat(env, chat) {
   const target = String(env.REGISTRATION_INFO_CHAT);
   return ['group','supergroup'].includes(chat.type) &&
@@ -79,7 +101,7 @@ export async function registrationGreeting(env, message, send) {
       const row = await rq(env, `SELECT name,faculty,course,elo FROM registrations
         WHERE user=? AND public_profile=1 AND status IN ('submitted','approved')`, member.id).first();
       const label = member.username ? '@' + member.username : member.first_name || 'новый участник';
-      const info = row ? `Информация:\nИмя: ${regHtml(row.name)}\nФакультет: ${regHtml(row.faculty)}\nКурс: ${regHtml(row.course)}\nЭло: ${row.elo ?? '—'}`
+      const info = row ? `Информация:\nИмя: ${regHtml(row.name)}\nФакультет: ${regHtml(row.faculty ?? '—')}\nКурс: ${regHtml(row.course ?? '—')}\nЭло: ${row.elo ?? '—'}`
         : 'Публичная информация пока недоступна. Регистрация — /register в личке бота.';
       let state = 'sent';
       try {
@@ -133,7 +155,7 @@ async function registrationInfo(env, message, args, send) {
       return { text: 'Не удалось подтвердить актуальный профиль. Участнику нужно написать боту в личку.' };
     }
   } catch { return { text: 'Не удалось подтвердить профиль в Telegram. Попробуй позже.' }; }
-  return { text: `@${row.username}\nИмя: ${row.name}\nФакультет: ${row.faculty}\nКурс: ${row.course}\nELO: ${row.elo ?? '—'}` };
+  return { text: `@${row.username}\nИмя: ${row.name}\nФакультет: ${row.faculty ?? '—'}\nКурс: ${row.course ?? '—'}\nELO: ${row.elo ?? '—'}` };
 }
 
 export async function registrationMessage(env, message, command, args, send) {
@@ -188,13 +210,18 @@ export async function registrationMessage(env, message, command, args, send) {
     }
     let fields = {}, next;
     const text = regSafe(message.text || '');
-    if (!command && row.step === 'isu' && /^[0-9]{6}$/.test(text)) {
-      if (await rq(env, 'SELECT 1 FROM registrations WHERE isu=? AND user<>?', text, user).first()) return { text: 'Этот ИСУ уже занят заявкой. Проверь номер или свяжись с администратором. ' + regPrompts.isu };
-      fields = { isu: text, consent_at: now, public_consent_at: now }; next = 'name';
-    } else if (!command && row.step === 'name' && text.length >= 1 && text.length <= 60) fields = { name: text }, next = 'faculty';
-    else if (!command && row.step === 'faculty' && text.length >= 1 && text.length <= 120) fields = { faculty: text }, next = 'course';
-    else if (!command && row.step === 'course' && /^[1-4]$/.test(text)) fields = { course: text, academic_year: academicYear(now) }, next = 'elo';
-    else if (!command && row.step === 'elo' && (/^[0-9]{1,5}$/.test(text) || /^[-—–]$/.test(text))) fields = { elo: /^\d/.test(text) ? Number(text) : null }, next = 'screenshot';
+    if (!command && row.step === 'isu' && (/^[0-9]{6}$/.test(text) || /^[-—–]$/.test(text))) {
+      const isu = /^[0-9]{6}$/.test(text) ? text : null;
+      if (isu && await rq(env, 'SELECT 1 FROM registrations WHERE isu=? AND user<>?', isu, user).first()) return { text: 'Этот ИСУ уже занят заявкой. Проверь номер или свяжись с администратором. ' + regPrompts.isu };
+      fields = { isu, is_itmo: isu ? 1 : 0, consent_at: now, public_consent_at: now }; next = 'name';
+    } else if (!command && row.step === 'name' && text.length >= 1 && text.length <= 60) fields = { name: text }, next = row.is_itmo ? 'faculty' : 'elo';
+    else if (!command && row.step === 'faculty' && text.length >= 1 && text.length <= 120) fields = { faculty: text.toUpperCase() }, next = 'course';
+    else if (!command && row.step === 'course' && /^(?:[1-4]|[12] магистр)$/.test(text)) fields = { course: text, academic_year: academicYear(now) }, next = 'elo';
+    else if (!command && row.step === 'elo' && (/^[0-9]{1,5}$/.test(text) || /^[-—–]$/.test(text))) {
+      fields = { elo: /^\d/.test(text) ? Number(text) : null };
+      if (row.is_itmo) next = 'screenshot';
+      else { Object.assign(fields, { admin_id: Number(regAdmin(env)), status: 'submitted', submitted_at: now, photo_delivery: 'sent' }); next = 'done'; }
+    }
     else if (!command && row.step === 'screenshot' && !message.media_group_id && message.photo?.at(-1)?.file_id) {
       fields = { screenshot_file_id: message.photo.at(-1).file_id, screenshot_message: mid, screenshot_at: now,
         admin_id: Number(regAdmin(env)), status: 'submitted', submitted_at: now }; next = 'done';
@@ -208,7 +235,7 @@ export async function registrationMessage(env, message, command, args, send) {
     } catch { return { text: 'Не удалось сохранить ответ. Проверь данные и повтори ввод; при занятом ИСУ свяжись с администратором.' }; }
     if (next !== 'done') return { text: regPrompts[next] };
     await deliverRegistration(env, row.id, send);
-    return { text: 'Заявка сохранена. Администратор вручную отметит внесение в ИСУ.\n\n' + regLinks(env) };
+    return { text: 'Заявка сохранена. Доступ к функциям бота откроется после одобрения администратором.\n\n' + regLinks(env) };
   } catch {
     if (!explicit && ['/add','/done','/cancel'].includes(command)) return null;
     return { text: 'Регистрация временно недоступна. Сохранённая анкета не сброшена; продолжить — /register. Раунды доступны.' };
@@ -216,7 +243,7 @@ export async function registrationMessage(env, message, command, args, send) {
 }
 
 function registrationCard(row) {
-  return `+1 хочет добавиться\nЗаявка: ${row.id}\nИмя: ${row.name}\nИСУ: ${row.isu}\nФакультет: ${row.faculty}\nКурс: ${row.course}\nELO: ${row.elo ?? '—'}\nTelegram: tg://user?id=${row.user}${row.username ? '\n@' + row.username : ''}\n\n${row.status === 'approved' ? '✅ Добавлен в ИСУ' : '⏳ Ожидает ручного внесения в ИСУ'}`;
+  return `+1 хочет добавиться\nЗаявка: ${row.id}\nИмя: ${row.name}\nИСУ: ${row.isu ?? '— (не из ИТМО)'}\nФакультет: ${row.faculty ?? '—'}\nКурс: ${row.course ?? '—'}\nELO: ${row.elo ?? '—'}\nTelegram: tg://user?id=${row.user}${row.username ? '\n@' + row.username : ''}\n\n${row.status === 'approved' ? '✅ Заявка одобрена. Доступ к боту открыт.' : '⏳ Ожидает ручного одобрения'}`;
 }
 export async function deliverRegistration(env, id, send) {
   let row = await rq(env, 'SELECT * FROM registrations WHERE id=?', id).first();
@@ -233,7 +260,7 @@ export async function deliverRegistration(env, id, send) {
         const result = await send(env, stage === 'photo' ? 'sendPhoto' : 'sendMessage', stage === 'photo'
           ? { chat_id: row.admin_id, photo: row.screenshot_file_id, caption: `Проверка myITMO. Заявка ${row.id}. После проверки отметь отдельную карточку.`, protect_content: true }
           : { chat_id: row.admin_id, text: registrationCard(row), protect_content: true,
-            reply_markup: { inline_keyboard: [[{ text: '✅ Добавлен в ИСУ', callback_data: 'reg_approve:' + row.id }]] } });
+            reply_markup: { inline_keyboard: [[{ text: row.is_itmo ? '✅ Добавлен в ИСУ' : '✅ Одобрить заявку', callback_data: 'reg_approve:' + row.id }]] } });
         if (!Number.isSafeInteger(result?.message_id)) throw new Error('Unconfirmed delivery');
         await rq(env, `UPDATE registrations SET ${field}='sent',admin_${stage}=?,updated=? WHERE id=?`, result.message_id, regNow(), id).run();
       }
@@ -290,7 +317,7 @@ export async function registrationCallback(env, callback, send) {
     try { await send(env, 'editMessageText', { chat_id: row.admin_id, message_id: callback.message.message_id,
       text: registrationCard({ ...row, status: 'approved' }), reply_markup: { inline_keyboard: [] } }); } catch { /* DB status remains authoritative. */ }
     if (row.screenshot_file_id || row.screenshot_message || row.admin_photo) await cleanupRegistrationPhoto(env, row, send);
-    return answer(regChanges(changed) ? '✅ Добавлен в ИСУ.' : 'Уже отмечено ранее.');
+    return answer(regChanges(changed) ? (row.is_itmo ? '✅ Добавлен в ИСУ.' : '✅ Заявка одобрена.') : 'Уже отмечено ранее.');
   } catch { return answer('Не удалось завершить отметку. Нажми ещё раз; повторное подтверждение защищено.'); }
 }
 
@@ -299,12 +326,13 @@ export async function registrationMaintenance(env, send, now = regNow()) {
   await advanceCourses(env, now);
   await rq(env, "UPDATE registrations SET photo_delivery='uncertain' WHERE photo_delivery='sending' AND updated<?", now - 300).run();
   await rq(env, "UPDATE registrations SET card_delivery='uncertain' WHERE card_delivery='sending' AND updated<?", now - 300).run();
+  const photoExpiry = env.REGISTRATION_SCREENSHOT_POLICY === 'after_approval' ? -1 : now - Number(env.REGISTRATION_SCREENSHOT_HOURS) * 3600;
+  const recordExpiry = env.REGISTRATION_RETENTION_POLICY === 'until_withdrawal' ? -1 : now - Number(env.REGISTRATION_RETENTION_DAYS) * 86400;
   const { results } = await rq(env, `SELECT * FROM registrations WHERE screenshot_file_id IS NOT NULL AND
-    (status='approved' OR screenshot_at<=? OR updated<=?) LIMIT 20`, now - Number(env.REGISTRATION_SCREENSHOT_HOURS) * 3600,
-  now - Number(env.REGISTRATION_RETENTION_DAYS) * 86400).all();
+    (status='approved' OR screenshot_at<=? OR submitted_at<=?) LIMIT 20`, photoExpiry, recordExpiry).all();
   for (const row of results) await cleanupRegistrationPhoto(env, row, send);
   await rq(env, "DELETE FROM registrations WHERE (status='draft' AND updated<=?) OR (status<>'draft' AND submitted_at<=?)",
-    now - 86400, now - Number(env.REGISTRATION_RETENTION_DAYS) * 86400).run();
+    now - 86400, recordExpiry).run();
   const pending = await rq(env, `SELECT id FROM registrations WHERE status='submitted' AND
     (photo_delivery='ready' OR (photo_delivery='sent' AND card_delivery='ready')) LIMIT 3`).all();
   for (const row of pending.results) await deliverRegistration(env, row.id, send);

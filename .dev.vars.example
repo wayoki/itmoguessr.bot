@@ -11,3 +11,4 @@ LOCATION_OWNER_ID=
 # Registration remains OFF until private storage and the processing policy are reviewed.
 # Google runtime setup and required private properties: REGISTRATION.md
 REGISTRATION_ENABLED=false
+REGISTRATION_REQUIRED=false

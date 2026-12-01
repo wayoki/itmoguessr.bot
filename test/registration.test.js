@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import worker from '../index.js';
 import { academicYear, advancedCourse, registrationConfigured, registrationMessage, registrationCallback,
-  registrationMaintenance, registrationInvite, registrationGreeting } from '../registration.js';
+  registrationMaintenance, registrationInvite, registrationGreeting, registrationAccess, registrationKeyboard } from '../registration.js';
 
 const schema = readFileSync(new URL('../registration.sql', import.meta.url), 'utf8');
 function adapter(sql, snapshots = []) {
@@ -48,7 +48,7 @@ function fixture() {
     return registrationMessage(env, m, command.startsWith('/') ? command : '', args.join(' '), sender);
   };
   const complete = async (user = 2, isu = '000002', visible = true, sender = send) => {
-    for (const text of ['/register',isu,'Аня','ФИТиП','4','-']) await route(message(text, user), sender);
+    for (const text of ['/register',isu,'Аня','ФИТИП','4','-']) await route(message(text, user), sender);
     if (!visible) await route(message('/info_off', user), sender);
     return route(message('', user, { photo: [{ file_id: 'private-myitmo', file_unique_id: 'private-unique' }] }), sender);
   };
@@ -93,8 +93,8 @@ test('six steps require consent, validate input, resume and reserve ISU without 
   assert.equal(f.privateSql.prepare('SELECT consent_at FROM registrations').get().consent_at, null);
   for (const invalid of ['12345','1234567','１２３４５６','abcdef','123 45']) assert.match((await f.route(f.message(invalid))).text, /ровно 6 цифр/);
   await f.route(f.message('000002'));
-  assert.match((await f.route(f.message('/register'))).text, /2\/6/);
-  await f.route(f.message('Аня')); await f.route(f.message('ФИТиП'));
+  assert.match((await f.route(f.message('/register'))).text, /Как тебя зовут/);
+  await f.route(f.message('Аня')); await f.route(f.message('ФИТИП'));
   assert.match((await f.route(f.message('5'))).text, /1, 2, 3 или 4/);
   await f.route(f.message('2'));
   assert.match((await f.route(f.message('1.5'))).text, /целым/);
@@ -158,7 +158,7 @@ test('public info is opt-in, club-only and never contains ISU or screenshot; mut
   const f = fixture(); await f.complete(); await f.complete(3, '000003', false);
   const group = args => f.message(args, 4, { chat: { id: -10010, type: 'supergroup' } });
   const publicCard = (await f.route(group('/info @test_2'))).text;
-  for (const field of ['Аня','ФИТиП','Курс: 4','ELO: —']) assert.ok(publicCard.includes(field));
+  for (const field of ['Аня','ФИТИП','Курс: 4','ELO: —']) assert.ok(publicCard.includes(field));
   for (const secret of ['000002','private-myitmo','tg://','ИСУ','consent']) assert.ok(!publicCard.includes(secret));
   assert.match((await f.route(group('/info @test_3'))).text, /не найдена/);
   assert.match((await f.route(f.message('/info @test_2'))).text, /общем чате/);
@@ -167,7 +167,7 @@ test('public info is opt-in, club-only and never contains ISU or screenshot; mut
   await f.route(f.message('/info_off'));
   assert.match((await f.route(group('/info @test_2'))).text, /не найдена/);
   await f.route(f.message('/info_on'));
-  assert.match((await f.route(group('/info @test_2'))).text, /ФИТиП/);
+  assert.match((await f.route(group('/info @test_2'))).text, /ФИТИП/);
 });
 
 test('maintenance advances courses once, expires abandoned drafts and purges photo refs even if Telegram refuses deletion', async () => {
@@ -236,7 +236,7 @@ test('club join greets with linked identity and database fields once, with no pr
   assert.equal(f.sent.length, 1);
   const post = f.sent[0].body;
   assert.equal(post.chat_id, -10010); assert.equal(post.parse_mode, 'HTML');
-  for (const text of ['У нас пополнение!', 'href="tg://user?id=2"', '@test_2', 'Имя: Аня', 'Факультет: ФИТиП', 'Курс: 4', 'Эло: —']) assert.ok(post.text.includes(text), text);
+  for (const text of ['У нас пополнение!', 'href="tg://user?id=2"', '@test_2', 'Имя: Аня', 'Факультет: ФИТИП', 'Курс: 4', 'Эло: —']) assert.ok(post.text.includes(text), text);
   for (const secret of ['000002','private-myitmo','ИСУ']) assert.ok(!post.text.includes(secret));
   await registrationGreeting(f.env, { ...join, message_id: 999, chat: { id: -999, type: 'supergroup' } }, f.send);
   assert.equal(f.sent.length, 1);
@@ -250,10 +250,80 @@ test('hidden and unregistered members get a greeting without a card; HTML is esc
   await registrationGreeting(f.env, join, f.send);
   assert.equal(f.sent.length, 2);
   assert.match(f.sent[0].body.text, /&lt;Test &amp; Name&gt;/);
-  assert.ok(!f.sent[0].body.text.includes('ФИТиП'));
+  assert.ok(!f.sent[0].body.text.includes('ФИТИП'));
   let attempts = 0;
   const failed = { ...join, message_id: 9999, new_chat_members: [{ id: 10, username: 'another' }] };
   const fail = async () => { attempts++; throw new Error('Unconfirmed Telegram send'); };
   await registrationGreeting(f.env, failed, fail); await registrationGreeting(f.env, failed, fail);
   assert.equal(attempts, 1);
+});
+
+test('non-ITMO applicants provide only dash, name and ELO and submit without a photo', async () => {
+  const f = fixture();
+  for (const user of [2,3]) {
+    assert.match((await f.route(f.message('/register', user))).text, /не из ИТМО/);
+    await f.route(f.message('-',user));
+    const next = await f.route(f.message('Гость',user));
+    assert.match(next.text, /Pro/); assert.ok(!next.text.includes('Факультет'));
+    assert.match((await f.route(f.message('1400',user))).text, /Заявка сохранена/);
+  }
+  const rows = f.privateSql.prepare('SELECT * FROM registrations ORDER BY user').all();
+  assert.equal(rows.length, 2);
+  assert.ok(rows.every(row => row.isu === null && row.faculty === null && row.course === null && row.is_itmo === 0 && row.status === 'submitted'));
+  assert.equal(f.sent.filter(item => item.method === 'sendPhoto').length, 0);
+  assert.equal(f.sent.filter(item => item.method === 'sendMessage').length, 2);
+  assert.equal(f.sent[0].body.reply_markup.inline_keyboard[0][0].text, '✅ Одобрить заявку');
+});
+
+test('required registration blocks game commands and voting until approval, while preserving admin access and draft answers', async () => {
+  const f = fixture(); f.env.REGISTRATION_REQUIRED = 'true';
+  const request = message => new Request('https://bot.example/telegram', { method:'POST', headers:{'X-Telegram-Bot-Api-Secret-Token':'test-secret'}, body:JSON.stringify({update_id:message.message_id,message}) });
+  const call = m => worker.fetch(request(m),f.env,{waitUntil(){}});
+  for (const command of ['/start','/add','/start round_v2_1']) assert.match((await (await call(f.message(command))).json()).text,/одобренная регистрация/);
+  assert.equal(await registrationAccess(f.env,1),true);
+  assert.equal(await registrationAccess(f.env,9),true);
+  await call(f.message('/register'));
+  assert.match((await (await call(f.message('-'))).json()).text,/Как тебя зовут/);
+  assert.match((await (await call(f.message('Гость'))).json()).text,/Pro/);
+  // Complete using the isolated Telegram sender rather than network access.
+  await f.route(f.message('1200'));
+  assert.equal(await registrationAccess(f.env,2),false);
+  const voteRequest = new Request('https://bot.example/telegram',{method:'POST',headers:{'X-Telegram-Bot-Api-Secret-Token':'test-secret'},body:JSON.stringify({update_id:500,callback_query:{id:'vote',from:{id:2},data:'panorama_vote:1:1'}})});
+  assert.match((await (await worker.fetch(voteRequest,f.env,{waitUntil(){}})).json()).text,/дождись одобрения/);
+  const row=f.privateSql.prepare('SELECT * FROM registrations WHERE user=2').get();
+  await registrationCallback(f.env,f.callback(row),f.send);
+  assert.equal(await registrationAccess(f.env,2),true);
+  assert.match((await (await call(f.message('/start'))).json()).text,/Открой раунд/);
+});
+
+test('after-approval photo policy retains pending photos and withdrawal policy retains submitted profiles', async () => {
+  const f = fixture(); f.env.REGISTRATION_SCREENSHOT_POLICY='after_approval';f.env.REGISTRATION_RETENTION_POLICY='until_withdrawal';
+  await f.complete();
+  f.privateSql.exec('UPDATE registrations SET screenshot_at=1,submitted_at=1');
+  await registrationMaintenance(f.env,f.send);
+  let row=f.privateSql.prepare('SELECT * FROM registrations').get();
+  assert.equal(row.screenshot_file_id,'private-myitmo');
+  await registrationCallback(f.env,f.callback(row),f.send);
+  row=f.privateSql.prepare('SELECT * FROM registrations').get();
+  assert.equal(row.screenshot_file_id,null);assert.equal(row.status,'approved');
+});
+
+
+test('faculty is uppercased and all six course buttons support masters progression', async () => {
+  const f=fixture();
+  for(const text of ['/register','000002','Аня']) await f.route(f.message(text));
+  assert.match((await f.route(f.message('/register'))).text,/КАПСОМ/);
+  const course=(await f.route(f.message('фитип'))).text;
+  assert.deepEqual(registrationKeyboard(course).keyboard.flat().map(b=>b.text),['1','2','3','4','1 магистр','2 магистр']);
+  await f.route(f.message('1 магистр'));
+  let row=f.privateSql.prepare('SELECT * FROM registrations').get();
+  assert.equal(row.faculty,'ФИТИП');assert.equal(row.course,'1 магистр');
+  assert.equal(registrationKeyboard('ELO').remove_keyboard,true);
+  const now=Date.parse('2029-09-01T00:00:00+03:00')/1000;
+  assert.equal(advancedCourse('1 магистр',2028,now),'2 магистр');
+  assert.equal(advancedCourse('2 магистр',2028,now),'?');
+  assert.equal(advancedCourse('1 магистр',2026,now),'?');
+  f.privateSql.prepare('UPDATE registrations SET academic_year=2028,updated=?').run(now);
+  await registrationMaintenance(f.env,f.send,now);
+  assert.equal(f.privateSql.prepare('SELECT course FROM registrations').get().course,'2 магистр');
 });
