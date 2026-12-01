@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS registrations (
   card_delivery TEXT NOT NULL DEFAULT 'ready' CHECK(card_delivery IN ('ready','sending','sent','uncertain')),
   admin_photo INTEGER, admin_card INTEGER,
   approved_at INTEGER, approved_by INTEGER,
+  verification_notice TEXT NOT NULL DEFAULT 'ready' CHECK(verification_notice IN ('ready','sending','sent','uncertain')),
   cleanup_state TEXT NOT NULL DEFAULT 'none'
 );
 CREATE TABLE IF NOT EXISTS registration_welcomes (

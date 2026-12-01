@@ -367,7 +367,7 @@ function regNotice(env) {
   return `Данные нужны для вступления в клуб ITMOGUESSR*, проверки принадлежности к ИТМО (для студентов ИТМО) и ручного внесения в ИСУ клуба. ИСУ, имя, факультет, курс, ELO и скриншот, если они нужны для твоей анкеты, получит администратор клуба в личной переписке Telegram. Анкета хранится отдельно в закрытом Drive владельца бота; в GitHub, логи, артефакты и публичные таблицы она не отправляется.\n\nИмя (короткое, не ФИО), факультет, курс и ELO будут видны в чате клуба по /info @username и в приветствии при входе в чат. ИСУ и скриншот остаются приватными. Скрыть публичную карточку и данные в приветствии можно через /info_off.\n\n${env.REGISTRATION_PRIVACY_NOTICE}\n\nНезавершённая анкета удаляется через 24 часа бездействия. ${retention} ${screenshot} Бот попробует удалить сообщения с фото, но полное удаление из Telegram и его копий не гарантируется.\n\nОтправляя ИСУ или прочерк в ответ на это уведомление, ты подтверждаешь согласие с описанной обработкой. Отдельная кнопка подтверждения не нужна. /cancel — отменить незавершённую анкету. Доступ к функциям бота откроется после одобрения заявки.\n\n${regPrompts.isu}`;
 }
 const regLinks = env => `Ссылки клуба:\nТГ чат: ${env.REGISTRATION_CHAT_URL}\nТГ канал: ${env.REGISTRATION_CHANNEL_URL}\nDiscord: ${env.REGISTRATION_DISCORD_URL}`;
-const regStatus = row => row.status === 'approved' ? '✅ Заявка одобрена. Доступ к боту открыт.' : 'Заявка сохранена и ожидает одобрения администратора. До одобрения функции бота недоступны. Повторная заявка не создаётся.';
+const regStatus = row => row.status === 'approved' ? '✅ Заявка одобрена. Доступ к боту открыт.' : 'Ожидайте верификации. Заявка сохранена и ожидает одобрения администратора. До одобрения функции бота недоступны. Повторная заявка не создаётся.';
 function registrationAccess(env, user) {
   const privileged = String(env.ADMIN_IDS || '').split(/[,\s]+/).includes(String(user)) || String(env.LOCATION_OWNER_ID || '') === String(user);
   if (privileged || env.REGISTRATION_ENABLED !== 'true' || env.REGISTRATION_REQUIRED !== 'true') return true;
@@ -572,9 +572,11 @@ function registrationMessage(env, message, command, args, send) {
       if (row.is_itmo) next = 'screenshot';else {
         Object.assign(fields, {
           admin_id: Number(regAdmin(env)),
-          status: 'submitted',
+          status: 'approved',
+          approved_at: now,
           submitted_at: now,
-          photo_delivery: 'sent'
+          photo_delivery: 'sent',
+          verification_notice: 'sent'
         });
         next = 'done';
       }
@@ -611,7 +613,7 @@ function registrationMessage(env, message, command, args, send) {
     };
     unwrap(deliverRegistration(env, row.id, send));
     return {
-      text: 'Заявка сохранена. Доступ к функциям бота откроется после одобрения администратором.\n\n' + regLinks(env)
+      text: (row.is_itmo ? 'Заявка сохранена. Ожидайте верификации. Доступ к функциям бота откроется после одобрения администратором.' : 'Вы успешно верифицированы! Доступ к боту открыт автоматически.') + '\n\n' + regLinks(env)
     };
   } catch {
     if (!explicit && ['/add', '/done', '/cancel'].includes(command)) return null;
@@ -625,7 +627,7 @@ function registrationCard(row) {
 }
 function deliverRegistration(env, id, send) {
   let row = unwrap(rq(env, 'SELECT * FROM registrations WHERE id=?', id).first());
-  if (!row || row.status !== 'submitted' || String(row.admin_id) !== regAdmin(env)) return;
+  if (!row || row.status !== 'submitted' && !(row.status === 'approved' && row.is_itmo === 0) || String(row.admin_id) !== regAdmin(env)) return;
   for (const stage of ['photo', 'card']) {
     const field = stage + '_delivery';
     if (row[field] !== 'ready') continue;
@@ -645,10 +647,10 @@ function deliverRegistration(env, id, send) {
           text: registrationCard(row),
           protect_content: true,
           reply_markup: {
-            inline_keyboard: [[{
-              text: row.is_itmo ? '✅ Добавлен в ИСУ' : '✅ Одобрить заявку',
+            inline_keyboard: row.is_itmo ? [[{
+              text: '✅ Добавлен в ИСУ',
               callback_data: 'reg_approve:' + row.id
-            }]]
+            }]] : []
           }
         }));
         if (!Number.isSafeInteger(result?.message_id)) throw new Error('Unconfirmed delivery');
@@ -727,6 +729,18 @@ function registrationCallback(env, callback, send) {
       }));
     } catch {}
     if (row.screenshot_file_id || row.screenshot_message || row.admin_photo) unwrap(cleanupRegistrationPhoto(env, row, send));
+    const notice = unwrap(rq(env, "UPDATE registrations SET verification_notice='sending' WHERE id=? AND status='approved' AND verification_notice='ready'", id).run());
+    if (regChanges(notice)) {
+      try {
+        unwrap(send(env, 'sendMessage', {
+          chat_id: row.user,
+          text: row.is_itmo ? 'Вы успешно верифицированы! Ваше участие в клубе отобразится в myITMO в течение 0–3 дней.' : 'Вы успешно верифицированы! Доступ к боту открыт.'
+        }));
+        unwrap(rq(env, "UPDATE registrations SET verification_notice='sent' WHERE id=?", id).run());
+      } catch {
+        unwrap(rq(env, "UPDATE registrations SET verification_notice='uncertain' WHERE id=?", id).run());
+      }
+    }
     return answer(regChanges(changed) ? row.is_itmo ? '✅ Добавлен в ИСУ.' : '✅ Заявка одобрена.' : 'Уже отмечено ранее.');
   } catch {
     return answer('Не удалось завершить отметку. Нажми ещё раз; повторное подтверждение защищено.');
@@ -2225,5 +2239,5 @@ function appsScriptSchedule(request, env) {
   unwrap(unwrap(gasAll(work)));
   return okay();
 }
-return { coordinates, filenameLocation, filenameCoordinates, score, activeSlots, remainingWeekSlots, weekCoverage, weekCoverageText, weeklyWindow, monthlyWindow, leaderboard, weeklySummary, monthlySummary, publish, tick, webhook, inventory, scanLocations, mediaMetadata, driveToken, resetTestRounds, GoogleDatabase, migrateCommunityPanoramas, registrationConfigured, registrationMaintenance, academicYear, advancedCourse, registrationSchema: "-- Separate private database. NEVER include this in the game database/export.\nPRAGMA secure_delete=ON;\nCREATE TABLE IF NOT EXISTS registration_starts (user INTEGER PRIMARY KEY);\nCREATE TABLE IF NOT EXISTS registrations (\n  user INTEGER PRIMARY KEY,\n  id TEXT NOT NULL UNIQUE,\n  username TEXT UNIQUE,\n  isu TEXT UNIQUE CHECK(isu IS NULL OR (length(isu)=6 AND isu NOT GLOB '*[^0-9]*')),\n  is_itmo INTEGER CHECK(is_itmo IN (0,1)),\n  name TEXT, faculty TEXT,\n  course TEXT CHECK(course IS NULL OR course IN ('1','2','3','4','1 магистр','2 магистр','?')),\n  academic_year INTEGER,\n  elo INTEGER CHECK(elo IS NULL OR elo BETWEEN 0 AND 99999),\n  step TEXT NOT NULL DEFAULT 'isu',\n  status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft','submitted','approved')),\n  consent_at INTEGER, notice TEXT,\n  public_profile INTEGER NOT NULL DEFAULT 1 CHECK(public_profile IN (0,1)),\n  public_consent_at INTEGER,\n  last_message INTEGER NOT NULL,\n  created INTEGER NOT NULL, updated INTEGER NOT NULL,\n  submitted_at INTEGER,\n  screenshot_file_id TEXT, screenshot_message INTEGER, screenshot_at INTEGER,\n  admin_id INTEGER,\n  photo_delivery TEXT NOT NULL DEFAULT 'ready' CHECK(photo_delivery IN ('ready','sending','sent','uncertain')),\n  card_delivery TEXT NOT NULL DEFAULT 'ready' CHECK(card_delivery IN ('ready','sending','sent','uncertain')),\n  admin_photo INTEGER, admin_card INTEGER,\n  approved_at INTEGER, approved_by INTEGER,\n  cleanup_state TEXT NOT NULL DEFAULT 'none'\n);\nCREATE TABLE IF NOT EXISTS registration_welcomes (\n  chat INTEGER NOT NULL, message INTEGER NOT NULL, user INTEGER NOT NULL,\n  created INTEGER NOT NULL, status TEXT NOT NULL CHECK(status IN ('sending','sent','uncertain')),\n  PRIMARY KEY(chat,message,user)\n);\n" };
+return { coordinates, filenameLocation, filenameCoordinates, score, activeSlots, remainingWeekSlots, weekCoverage, weekCoverageText, weeklyWindow, monthlyWindow, leaderboard, weeklySummary, monthlySummary, publish, tick, webhook, inventory, scanLocations, mediaMetadata, driveToken, resetTestRounds, GoogleDatabase, migrateCommunityPanoramas, registrationConfigured, registrationMaintenance, academicYear, advancedCourse, registrationSchema: "-- Separate private database. NEVER include this in the game database/export.\nPRAGMA secure_delete=ON;\nCREATE TABLE IF NOT EXISTS registration_starts (user INTEGER PRIMARY KEY);\nCREATE TABLE IF NOT EXISTS registrations (\n  user INTEGER PRIMARY KEY,\n  id TEXT NOT NULL UNIQUE,\n  username TEXT UNIQUE,\n  isu TEXT UNIQUE CHECK(isu IS NULL OR (length(isu)=6 AND isu NOT GLOB '*[^0-9]*')),\n  is_itmo INTEGER CHECK(is_itmo IN (0,1)),\n  name TEXT, faculty TEXT,\n  course TEXT CHECK(course IS NULL OR course IN ('1','2','3','4','1 магистр','2 магистр','?')),\n  academic_year INTEGER,\n  elo INTEGER CHECK(elo IS NULL OR elo BETWEEN 0 AND 99999),\n  step TEXT NOT NULL DEFAULT 'isu',\n  status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft','submitted','approved')),\n  consent_at INTEGER, notice TEXT,\n  public_profile INTEGER NOT NULL DEFAULT 1 CHECK(public_profile IN (0,1)),\n  public_consent_at INTEGER,\n  last_message INTEGER NOT NULL,\n  created INTEGER NOT NULL, updated INTEGER NOT NULL,\n  submitted_at INTEGER,\n  screenshot_file_id TEXT, screenshot_message INTEGER, screenshot_at INTEGER,\n  admin_id INTEGER,\n  photo_delivery TEXT NOT NULL DEFAULT 'ready' CHECK(photo_delivery IN ('ready','sending','sent','uncertain')),\n  card_delivery TEXT NOT NULL DEFAULT 'ready' CHECK(card_delivery IN ('ready','sending','sent','uncertain')),\n  admin_photo INTEGER, admin_card INTEGER,\n  approved_at INTEGER, approved_by INTEGER,\n  verification_notice TEXT NOT NULL DEFAULT 'ready' CHECK(verification_notice IN ('ready','sending','sent','uncertain')),\n  cleanup_state TEXT NOT NULL DEFAULT 'none'\n);\nCREATE TABLE IF NOT EXISTS registration_welcomes (\n  chat INTEGER NOT NULL, message INTEGER NOT NULL, user INTEGER NOT NULL,\n  created INTEGER NOT NULL, status TEXT NOT NULL CHECK(status IN ('sending','sent','uncertain')),\n  PRIMARY KEY(chat,message,user)\n);\n" };
 }

@@ -72,7 +72,7 @@ function regNotice(env) {
   return `Данные нужны для вступления в клуб ITMOGUESSR*, проверки принадлежности к ИТМО (для студентов ИТМО) и ручного внесения в ИСУ клуба. ИСУ, имя, факультет, курс, ELO и скриншот, если они нужны для твоей анкеты, получит администратор клуба в личной переписке Telegram. Анкета хранится отдельно в закрытом Drive владельца бота; в GitHub, логи, артефакты и публичные таблицы она не отправляется.\n\nИмя (короткое, не ФИО), факультет, курс и ELO будут видны в чате клуба по /info @username и в приветствии при входе в чат. ИСУ и скриншот остаются приватными. Скрыть публичную карточку и данные в приветствии можно через /info_off.\n\n${env.REGISTRATION_PRIVACY_NOTICE}\n\nНезавершённая анкета удаляется через 24 часа бездействия. ${retention} ${screenshot} Бот попробует удалить сообщения с фото, но полное удаление из Telegram и его копий не гарантируется.\n\nОтправляя ИСУ или прочерк в ответ на это уведомление, ты подтверждаешь согласие с описанной обработкой. Отдельная кнопка подтверждения не нужна. /cancel — отменить незавершённую анкету. Доступ к функциям бота откроется после одобрения заявки.\n\n${regPrompts.isu}`;
 }
 const regLinks = env => `Ссылки клуба:\nТГ чат: ${env.REGISTRATION_CHAT_URL}\nТГ канал: ${env.REGISTRATION_CHANNEL_URL}\nDiscord: ${env.REGISTRATION_DISCORD_URL}`;
-const regStatus = row => row.status === 'approved' ? '✅ Заявка одобрена. Доступ к боту открыт.' : 'Заявка сохранена и ожидает одобрения администратора. До одобрения функции бота недоступны. Повторная заявка не создаётся.';
+const regStatus = row => row.status === 'approved' ? '✅ Заявка одобрена. Доступ к боту открыт.' : 'Ожидайте верификации. Заявка сохранена и ожидает одобрения администратора. До одобрения функции бота недоступны. Повторная заявка не создаётся.';
 export async function registrationAccess(env, user) {
   const privileged = String(env.ADMIN_IDS || '').split(/[,\s]+/).includes(String(user)) || String(env.LOCATION_OWNER_ID || '') === String(user);
   if (privileged || env.REGISTRATION_ENABLED !== 'true' || env.REGISTRATION_REQUIRED !== 'true') return true;
@@ -220,7 +220,7 @@ export async function registrationMessage(env, message, command, args, send) {
     else if (!command && row.step === 'elo' && (/^[0-9]{1,5}$/.test(text) || /^[-—–]$/.test(text))) {
       fields = { elo: /^\d/.test(text) ? Number(text) : null };
       if (row.is_itmo) next = 'screenshot';
-      else { Object.assign(fields, { admin_id: Number(regAdmin(env)), status: 'submitted', submitted_at: now, photo_delivery: 'sent' }); next = 'done'; }
+      else { Object.assign(fields, { admin_id: Number(regAdmin(env)), status: 'approved', approved_at: now, submitted_at: now, photo_delivery: 'sent', verification_notice: 'sent' }); next = 'done'; }
     }
     else if (!command && row.step === 'screenshot' && !message.media_group_id && message.photo?.at(-1)?.file_id) {
       fields = { screenshot_file_id: message.photo.at(-1).file_id, screenshot_message: mid, screenshot_at: now,
@@ -235,7 +235,7 @@ export async function registrationMessage(env, message, command, args, send) {
     } catch { return { text: 'Не удалось сохранить ответ. Проверь данные и повтори ввод; при занятом ИСУ свяжись с администратором.' }; }
     if (next !== 'done') return { text: regPrompts[next] };
     await deliverRegistration(env, row.id, send);
-    return { text: 'Заявка сохранена. Доступ к функциям бота откроется после одобрения администратором.\n\n' + regLinks(env) };
+    return { text: (row.is_itmo ? 'Заявка сохранена. Ожидайте верификации. Доступ к функциям бота откроется после одобрения администратором.' : 'Вы успешно верифицированы! Доступ к боту открыт автоматически.') + '\n\n' + regLinks(env) };
   } catch {
     if (!explicit && ['/add','/done','/cancel'].includes(command)) return null;
     return { text: 'Регистрация временно недоступна. Сохранённая анкета не сброшена; продолжить — /register. Раунды доступны.' };
@@ -247,7 +247,7 @@ function registrationCard(row) {
 }
 export async function deliverRegistration(env, id, send) {
   let row = await rq(env, 'SELECT * FROM registrations WHERE id=?', id).first();
-  if (!row || row.status !== 'submitted' || String(row.admin_id) !== regAdmin(env)) return;
+  if (!row || (row.status !== 'submitted' && !(row.status === 'approved' && row.is_itmo === 0)) || String(row.admin_id) !== regAdmin(env)) return;
   for (const stage of ['photo','card']) {
     const field = stage + '_delivery';
     if (row[field] !== 'ready') continue;
@@ -260,7 +260,7 @@ export async function deliverRegistration(env, id, send) {
         const result = await send(env, stage === 'photo' ? 'sendPhoto' : 'sendMessage', stage === 'photo'
           ? { chat_id: row.admin_id, photo: row.screenshot_file_id, caption: `Проверка myITMO. Заявка ${row.id}. После проверки отметь отдельную карточку.`, protect_content: true }
           : { chat_id: row.admin_id, text: registrationCard(row), protect_content: true,
-            reply_markup: { inline_keyboard: [[{ text: row.is_itmo ? '✅ Добавлен в ИСУ' : '✅ Одобрить заявку', callback_data: 'reg_approve:' + row.id }]] } });
+            reply_markup: { inline_keyboard: row.is_itmo ? [[{ text: '✅ Добавлен в ИСУ', callback_data: 'reg_approve:' + row.id }]] : [] } });
         if (!Number.isSafeInteger(result?.message_id)) throw new Error('Unconfirmed delivery');
         await rq(env, `UPDATE registrations SET ${field}='sent',admin_${stage}=?,updated=? WHERE id=?`, result.message_id, regNow(), id).run();
       }
@@ -317,6 +317,15 @@ export async function registrationCallback(env, callback, send) {
     try { await send(env, 'editMessageText', { chat_id: row.admin_id, message_id: callback.message.message_id,
       text: registrationCard({ ...row, status: 'approved' }), reply_markup: { inline_keyboard: [] } }); } catch { /* DB status remains authoritative. */ }
     if (row.screenshot_file_id || row.screenshot_message || row.admin_photo) await cleanupRegistrationPhoto(env, row, send);
+    const notice = await rq(env, "UPDATE registrations SET verification_notice='sending' WHERE id=? AND status='approved' AND verification_notice='ready'", id).run();
+    if (regChanges(notice)) {
+      try {
+        await send(env, 'sendMessage', { chat_id: row.user, text: row.is_itmo
+          ? 'Вы успешно верифицированы! Ваше участие в клубе отобразится в myITMO в течение 0–3 дней.'
+          : 'Вы успешно верифицированы! Доступ к боту открыт.' });
+        await rq(env, "UPDATE registrations SET verification_notice='sent' WHERE id=?", id).run();
+      } catch { await rq(env, "UPDATE registrations SET verification_notice='uncertain' WHERE id=?", id).run(); }
+    }
     return answer(regChanges(changed) ? (row.is_itmo ? '✅ Добавлен в ИСУ.' : '✅ Заявка одобрена.') : 'Уже отмечено ранее.');
   } catch { return answer('Не удалось завершить отметку. Нажми ещё раз; повторное подтверждение защищено.'); }
 }

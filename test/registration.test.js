@@ -265,14 +265,14 @@ test('non-ITMO applicants provide only dash, name and ELO and submit without a p
     await f.route(f.message('-',user));
     const next = await f.route(f.message('Гость',user));
     assert.match(next.text, /Pro/); assert.ok(!next.text.includes('Факультет'));
-    assert.match((await f.route(f.message('1400',user))).text, /Заявка сохранена/);
+    assert.match((await f.route(f.message('1400',user))).text, /автоматически/);
   }
   const rows = f.privateSql.prepare('SELECT * FROM registrations ORDER BY user').all();
   assert.equal(rows.length, 2);
-  assert.ok(rows.every(row => row.isu === null && row.faculty === null && row.course === null && row.is_itmo === 0 && row.status === 'submitted'));
+  assert.ok(rows.every(row => row.isu === null && row.faculty === null && row.course === null && row.is_itmo === 0 && row.status === 'approved'));
   assert.equal(f.sent.filter(item => item.method === 'sendPhoto').length, 0);
   assert.equal(f.sent.filter(item => item.method === 'sendMessage').length, 2);
-  assert.equal(f.sent[0].body.reply_markup.inline_keyboard[0][0].text, '✅ Одобрить заявку');
+  assert.deepEqual(f.sent[0].body.reply_markup.inline_keyboard, []);assert.equal(await registrationAccess({...f.env,REGISTRATION_REQUIRED:'true'},2),true);
 });
 
 test('required registration blocks game commands and voting until approval, while preserving admin access and draft answers', async () => {
@@ -283,10 +283,10 @@ test('required registration blocks game commands and voting until approval, whil
   assert.equal(await registrationAccess(f.env,1),true);
   assert.equal(await registrationAccess(f.env,9),true);
   await call(f.message('/register'));
-  assert.match((await (await call(f.message('-'))).json()).text,/Как тебя зовут/);
-  assert.match((await (await call(f.message('Гость'))).json()).text,/Pro/);
+  assert.match((await (await call(f.message('000002'))).json()).text,/Как тебя зовут/);
+  assert.match((await (await call(f.message('Студент'))).json()).text,/КАПСОМ/);
   // Complete using the isolated Telegram sender rather than network access.
-  await f.route(f.message('1200'));
+  for(const text of ['ФИТИП','2','1200'])await f.route(f.message(text));await f.route(f.message('',2,{photo:[{file_id:'test-photo'}]}));
   assert.equal(await registrationAccess(f.env,2),false);
   const voteRequest = new Request('https://bot.example/telegram',{method:'POST',headers:{'X-Telegram-Bot-Api-Secret-Token':'test-secret'},body:JSON.stringify({update_id:500,callback_query:{id:'vote',from:{id:2},data:'panorama_vote:1:1'}})});
   assert.match((await (await worker.fetch(voteRequest,f.env,{waitUntil(){}})).json()).text,/дождись одобрения/);
@@ -326,4 +326,19 @@ test('faculty is uppercased and all six course buttons support masters progressi
   f.privateSql.prepare('UPDATE registrations SET academic_year=2028,updated=?').run(now);
   await registrationMaintenance(f.env,f.send,now);
   assert.equal(f.privateSql.prepare('SELECT course FROM registrations').get().course,'2 магистр');
+});
+
+test('approval notifies the applicant once with myITMO timing and avoids that promise for guests', async () => {
+  const f=fixture();
+  assert.match((await f.complete()).text,/Ожидайте верификации/);
+  const row=f.privateSql.prepare('SELECT * FROM registrations WHERE user=2').get();
+  await registrationCallback(f.env,f.callback(row),f.send);
+  await registrationCallback(f.env,f.callback(row),f.send);
+  const notifications=f.sent.filter(s=>s.method==='sendMessage'&&s.body.chat_id===2);
+  assert.equal(notifications.length,1);
+  assert.match(notifications[0].body.text,/успешно верифицированы/);
+  assert.match(notifications[0].body.text,/myITMO.*0–3 дней/);
+  for(const text of ['/register','-','Гость','-'])await f.route(f.message(text,3));
+  const guest=f.privateSql.prepare('SELECT * FROM registrations WHERE user=3').get();
+  assert.equal(guest.status,'approved');assert.equal(guest.verification_notice,'sent');
 });
