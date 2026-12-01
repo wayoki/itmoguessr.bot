@@ -1,0 +1,229 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { readFileSync } from 'node:fs';
+import worker from '../index.js';
+import { academicYear, advancedCourse, registrationConfigured, registrationMessage, registrationCallback,
+  registrationMaintenance, registrationInvite } from '../registration.js';
+
+const schema = readFileSync(new URL('../registration.sql', import.meta.url), 'utf8');
+function adapter(sql, snapshots = []) {
+  const DB = { prepare(query) {
+    return { bind(...values) {
+      const statement = sql.prepare(query);
+      return {
+        first: async key => { const row = statement.get(...values); return row ? key ? row[key] : row : null; },
+        all: async () => ({ results: statement.all(...values) }),
+        run: async () => { const result = statement.run(...values); snapshots.push(true); return result; },
+      };
+    } };
+  }, async batch(statements) {
+    sql.exec('BEGIN');
+    try { const result = []; for (const statement of statements) result.push(await statement.run()); sql.exec('COMMIT'); return result; }
+    catch (error) { sql.exec('ROLLBACK'); throw error; }
+  } };
+  return DB;
+}
+function fixture() {
+  const privateSql = new DatabaseSync(':memory:'); privateSql.exec(schema);
+  const gameSql = new DatabaseSync(':memory:');
+  const journal = JSON.parse(readFileSync(new URL('../drizzle/meta/_journal.json', import.meta.url), 'utf8'));
+  for (const migration of journal.entries) gameSql.exec(readFileSync(new URL('../drizzle/' + migration.tag + '.sql', import.meta.url), 'utf8'));
+  const env = { DB: adapter(gameSql), REGISTRATION_DB: adapter(privateSql), REGISTRATION_STORAGE_VERIFIED: true,
+    REGISTRATION_ENABLED: 'true', REGISTRATION_PROCESSING_CONFIRMED: 'v1', REGISTRATION_PRIVACY_NOTICE: 'Тестовый оператор; отзыв — в личку администратору.',
+    REGISTRATION_RETENTION_DAYS: '365', REGISTRATION_SCREENSHOT_HOURS: '24', REGISTRATION_INFO_CHAT: '-10010',
+    REGISTRATION_CHAT_URL: 'https://t.me/test_club', REGISTRATION_CHANNEL_URL: 'https://t.me/test_announcements',
+    REGISTRATION_DISCORD_URL: 'https://discord.gg/test', ADMIN_IDS: '1,9', BOT_TOKEN: 'test', WEBHOOK_SECRET: 'test-secret' };
+  let mid = 1;
+  const message = (text, user = 2, extra = {}) => ({ message_id: mid++, chat: { id: user, type: 'private' },
+    from: { id: user, username: 'test_' + user }, text, ...extra });
+  const sent = [];
+  const send = async (env, method, body) => {
+    sent.push({ method, body });
+    if (method === 'getChatMember') return { user: { id: body.user_id, username: 'test_' + body.user_id }, status: 'member' };
+    return { message_id: 100 + sent.length };
+  };
+  const route = (m, sender = send) => {
+    const [command, ...args] = (m.text || '').trim().split(/\s+/);
+    return registrationMessage(env, m, command.startsWith('/') ? command : '', args.join(' '), sender);
+  };
+  const complete = async (user = 2, isu = '000002', visible = true, sender = send) => {
+    for (const text of ['/register','/agree',visible ? '/public_yes' : '/public_no',isu,'Аня','ФИТиП','4','-']) await route(message(text, user), sender);
+    return route(message('', user, { photo: [{ file_id: 'private-myitmo', file_unique_id: 'private-unique' }] }), sender);
+  };
+  const callback = row => ({ id: 'callback-id', data: 'reg_approve:' + row.id, from: { id: 1 },
+    message: { message_id: row.admin_card, chat: { id: 1, type: 'private' } } });
+  return { env, privateSql, gameSql, message, route, complete, send, sent, callback };
+}
+
+test('September boundary is Moscow midnight, skipped years and unknown course are stable', () => {
+  const at = date => Date.parse(date) / 1000;
+  assert.equal(academicYear(at('2027-08-31T20:59:59Z')), 2026);
+  assert.equal(academicYear(at('2027-08-31T21:00:00Z')), 2027);
+  assert.equal(advancedCourse('1', 2026, at('2029-09-01T00:00:00+03:00')), '4');
+  assert.equal(advancedCourse('4', 2026, at('2027-09-01T00:00:00+03:00')), '?');
+  assert.equal(advancedCourse('1', 2026, at('2031-09-01T00:00:00+03:00')), '?');
+  assert.equal(advancedCourse('?', 2026, at('2031-09-01T00:00:00+03:00')), '?');
+});
+
+test('collection fails closed without each policy/storage prerequisite and does not touch game data', async () => {
+  const f = fixture();
+  for (const key of ['REGISTRATION_ENABLED','REGISTRATION_PROCESSING_CONFIRMED','REGISTRATION_PRIVACY_NOTICE',
+    'REGISTRATION_RETENTION_DAYS','REGISTRATION_SCREENSHOT_HOURS','REGISTRATION_CHAT_URL','REGISTRATION_INFO_CHAT','ADMIN_IDS']) {
+    const value = f.env[key]; f.env[key] = '';
+    assert.equal(registrationConfigured(f.env), false, key);
+    assert.match((await f.route(f.message('/register'))).text, /Не присылай/);
+    f.env[key] = value;
+  }
+  f.env.REGISTRATION_STORAGE_VERIFIED = false;
+  assert.match((await f.route(f.message('/register'))).text, /Не присылай/);
+  assert.equal(f.privateSql.prepare('SELECT COUNT(*) AS n FROM registrations').get().n, 0);
+  f.env.openRegistration = () => { throw new Error('Private error content'); };
+  assert.match((await f.route(f.message('/register'))).text, /Не присылай/);
+  assert.equal(await f.route(f.message('private screenshot')), null);
+  assert.equal(f.gameSql.prepare("SELECT COUNT(*) AS n FROM settings WHERE key LIKE '%registration%'").get().n, 0);
+});
+
+test('six steps require consent, validate input, resume and reserve ISU without duplicates', async () => {
+  const f = fixture();
+  assert.match(await registrationInvite(f.env, 2), /register/);
+  assert.equal(await registrationInvite(f.env, 2), '');
+  await f.route(f.message('/register'));
+  await f.route(f.message('123456'));
+  assert.equal(f.privateSql.prepare('SELECT isu FROM registrations').get().isu, null);
+  await f.route(f.message('/agree'));
+  await f.route(f.message('/public_yes'));
+  for (const invalid of ['12345','1234567','１２３４５６','abcdef','123 45']) assert.match((await f.route(f.message(invalid))).text, /ровно 6 цифр/);
+  await f.route(f.message('000002'));
+  assert.match((await f.route(f.message('/register'))).text, /2\/6/);
+  await f.route(f.message('Аня')); await f.route(f.message('ФИТиП'));
+  assert.match((await f.route(f.message('5'))).text, /1, 2, 3 или 4/);
+  await f.route(f.message('2'));
+  assert.match((await f.route(f.message('1.5'))).text, /целым/);
+  await f.route(f.message('1200'));
+  const photo = f.message('', 2, { photo: [{ file_id: 'myitmo' }] });
+  assert.match((await f.route(photo)).text, /Заявка сохранена/);
+  await f.route(photo); await f.route(f.message('/register')); await f.route(f.message('/cancel'));
+  assert.equal(f.privateSql.prepare('SELECT COUNT(*) AS n FROM registrations').get().n, 1);
+  assert.equal(f.sent.filter(x => x.method === 'sendPhoto').length, 1);
+  assert.equal(f.sent.filter(x => x.method === 'sendMessage').length, 1);
+  assert.match(f.sent.find(x => x.method === 'sendMessage').body.text, /tg:\/\/user\?id=2/);
+  assert.ok(f.sent.filter(x => ['sendPhoto','sendMessage'].includes(x.method)).every(x => x.body.chat_id === 1 && x.body.protect_content));
+  for (const text of ['/register','/agree','/public_no']) await f.route(f.message(text, 3));
+  assert.match((await f.route(f.message('000002', 3))).text, /уже занят/);
+  assert.throws(() => f.privateSql.prepare("INSERT INTO registrations(user,id,isu,last_message,created,updated) VALUES(3,'duplicate','000002',1,1,1)").run());
+  assert.equal(f.gameSql.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='registrations'").get().n, 0);
+  assert.ok(!JSON.stringify(f.gameSql.prepare('SELECT * FROM settings').all()).includes('000002'));
+});
+
+test('cancel frees only an unfinished application; old message replay cannot restart a completed application', async () => {
+  const f = fixture();
+  for (const text of ['/register','/agree','/public_no','000002']) await f.route(f.message(text));
+  await f.route(f.message('/cancel'));
+  assert.equal(f.privateSql.prepare('SELECT COUNT(*) AS n FROM registrations').get().n, 0);
+  await f.complete();
+  const id = f.privateSql.prepare('SELECT id FROM registrations').get().id;
+  await f.route({ ...f.message('/register'), message_id: 1 });
+  assert.equal(f.privateSql.prepare('SELECT id FROM registrations').get().id, id);
+});
+
+test('admin callback is recipient-bound, idempotent and removes stored screenshot references', async () => {
+  const f = fixture(); await f.complete();
+  const row = f.privateSql.prepare('SELECT * FROM registrations').get();
+  const callback = f.callback(row);
+  assert.match((await registrationCallback(f.env, { ...callback, from: { id: 9 } }, f.send)).text, /Только администратор/);
+  assert.match((await registrationCallback(f.env, { ...callback, message: { ...callback.message, message_id: 999 } }, f.send)).text, /устарела/);
+  assert.match((await registrationCallback(f.env, callback, f.send)).text, /Добавлен/);
+  assert.match((await registrationCallback(f.env, callback, f.send)).text, /Уже отмечено/);
+  const approved = f.privateSql.prepare('SELECT * FROM registrations').get();
+  assert.equal(approved.status, 'approved'); assert.equal(approved.approved_by, 1);
+  assert.equal(approved.screenshot_file_id, null); assert.equal(approved.admin_photo, null);
+  assert.equal(f.sent.filter(x => x.method === 'deleteMessage').length, 2);
+  assert.deepEqual(f.sent.find(x => x.method === 'editMessageText').body.reply_markup.inline_keyboard, []);
+});
+
+test('unknown send outcome is never blindly retried and explicit admin recovery is protected', async () => {
+  const f = fixture(); let attempts = 0;
+  const failing = async (env, method, body) => { if (method === 'sendPhoto') { attempts++; throw new Error('Network failed after send'); } return f.send(env, method, body); };
+  await f.complete(2, '000002', true, failing);
+  await f.route(f.message('/register'), failing);
+  await registrationMaintenance(f.env, failing);
+  assert.equal(attempts, 1);
+  const row = f.privateSql.prepare('SELECT * FROM registrations').get();
+  assert.equal(row.photo_delivery, 'uncertain');
+  assert.match((await f.route(f.message(`/registration_retry ${row.id} photo повторить`, 2))).text, /администратору/);
+  await f.route(f.message(`/registration_retry ${row.id} photo повторить`, 1));
+  assert.equal(f.privateSql.prepare('SELECT photo_delivery FROM registrations').get().photo_delivery, 'sent');
+});
+
+test('public info is opt-in, club-only and never contains ISU or screenshot; mutable usernames are reverified', async () => {
+  const f = fixture(); await f.complete(); await f.complete(3, '000003', false);
+  const group = args => f.message(args, 4, { chat: { id: -10010, type: 'supergroup' } });
+  const publicCard = (await f.route(group('/info @test_2'))).text;
+  for (const field of ['Аня','ФИТиП','Курс: 4','ELO: —']) assert.ok(publicCard.includes(field));
+  for (const secret of ['000002','private-myitmo','tg://','ИСУ','consent']) assert.ok(!publicCard.includes(secret));
+  assert.match((await f.route(group('/info @test_3'))).text, /не найдена/);
+  assert.match((await f.route(f.message('/info @test_2'))).text, /общем чате/);
+  assert.match((await f.route({ ...group('/info @test_2'), chat: { id: -10011, type: 'supergroup' } })).text, /общем чате/);
+  assert.match((await f.route(group('/info @test_2'), async () => ({ user: { id: 2, username: 'new_handle' }, status: 'member' }))).text, /подтвердить/);
+  await f.route(f.message('/info_off'));
+  assert.match((await f.route(group('/info @test_2'))).text, /не найдена/);
+  await f.route(f.message('/info_on'));
+  assert.match((await f.route(group('/info @test_2'))).text, /ФИТиП/);
+});
+
+test('maintenance advances courses once, expires abandoned drafts and purges photo refs even if Telegram refuses deletion', async () => {
+  const f = fixture(); await f.complete();
+  f.privateSql.exec("UPDATE registrations SET academic_year=2026,course='4',screenshot_at=1");
+  const now = Date.parse('2029-09-01T00:00:00+03:00') / 1000;
+  // Keep the application within its agreed retention for this time-travel check.
+  f.privateSql.prepare('UPDATE registrations SET submitted_at=?').run(now);
+  await registrationMaintenance(f.env, async () => { throw new Error('Telegram 48h limit'); }, now);
+  await registrationMaintenance(f.env, f.send, now);
+  let row = f.privateSql.prepare('SELECT * FROM registrations').get();
+  assert.equal(row.course, '?'); assert.equal(row.academic_year, 2029);
+  assert.equal(row.screenshot_file_id, null); assert.equal(row.cleanup_state, 'manual');
+  await f.route(f.message('/register', 3));
+  f.privateSql.exec("UPDATE registrations SET updated=1 WHERE user=3");
+  await registrationMaintenance(f.env, f.send, now);
+  assert.equal(f.privateSql.prepare('SELECT COUNT(*) AS n FROM registrations WHERE user=3').get().n, 0);
+});
+
+test('registration preserves round deep links and game pins; upload and registration sessions cannot overlap', async () => {
+  const f = fixture();
+  await f.route(f.message('/register'));
+  assert.equal(await f.route(f.message('/start round_v2_1')), null);
+  assert.equal(await f.route(f.message('', 2, { location: { latitude: 0, longitude: 0 } })), null);
+  assert.match((await f.route(f.message('/add'))).text, /Сначала заверши/);
+  await f.route(f.message('/cancel'));
+  f.gameSql.exec("INSERT INTO location_upload_sessions(user,step,last_message) VALUES(2,'video',1)");
+  assert.match((await f.route(f.message('/register'))).text, /done/);
+  assert.equal(f.privateSql.prepare('SELECT COUNT(*) AS n FROM registrations').get().n, 0);
+});
+
+test('ordinary Worker stays collection-disabled by default and ignores commands for another bot', async () => {
+  const f = fixture(); f.env.REGISTRATION_ENABLED = 'false';
+  const request = message => new Request('https://bot.example/telegram', { method: 'POST', headers: { 'X-Telegram-Bot-Api-Secret-Token': 'test-secret' }, body: JSON.stringify({ update_id: message.message_id, message }) });
+  const response = await worker.fetch(request(f.message('/register')), f.env, { waitUntil() {} });
+  assert.match((await response.json()).text, /Не присылай/);
+  assert.equal((await worker.fetch(request(f.message('/register@other_bot')), f.env, { waitUntil() {} })).status, 200);
+  assert.equal(f.privateSql.prepare('SELECT COUNT(*) AS n FROM registrations').get().n, 0);
+});
+
+test('a broken private database cannot intercept map guesses, round links or other admin commands', async () => {
+  const f = fixture();
+  f.env.REGISTRATION_DB = { prepare() { throw new Error('Private database unavailable'); } };
+  assert.equal(await f.route(f.message('/start round_v2_1')), null);
+  assert.equal(await f.route(f.message('/moderation', 1)), null);
+  assert.equal(await f.route(f.message('', 2, { location: { latitude: 0, longitude: 0 } })), null);
+  assert.equal(await f.route(f.message('/add')), null);
+  assert.match(await registrationInvite(f.env, 2), /Раунды доступны/);
+});
+
+test('a new Telegram owner of a formerly used username can register without inheriting the former profile', async () => {
+  const f = fixture(); await f.complete();
+  await f.route(f.message('/register', 3, { from: { id: 3, username: 'test_2' } }));
+  const rows = f.privateSql.prepare('SELECT user,username FROM registrations ORDER BY user').all();
+  assert.equal(rows[0].username, null);
+  assert.equal(rows[1].username, 'test_2');
+});

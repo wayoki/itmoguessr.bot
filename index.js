@@ -1,4 +1,5 @@
 import { addLocation, telegramLocation, telegramInventory, telegramQueuePoints, uploadOwner, isPanoramaAdmin } from "./locations-add.js";
+import { registrationMessage, registrationCallback, registrationInvite, registrationMaintenance } from "./registration.js";
 
 const game = {
   bot: "itmoguessr_bot",
@@ -850,6 +851,7 @@ async function tick(env, source) {
     await publishReport(env, now, weeklyWindow(now), "weekly_reports", "week_start", prepareWeeklyReport).catch(logFailure("Weekly report"));
     for (const slot of activeSlots(now)) await publish(env, slot.key, slot.end);
   }
+  await registrationMaintenance(env, telegram, now).catch(() => {});
 }
 
 function reply(message, text) {
@@ -1060,33 +1062,42 @@ async function webhook(env, ctx, request) {
   }
   let update;
   try { update = await request.json(); } catch { return new Response("Bad request", { status: 400 }); }
-  if (update.callback_query) return panoramaVote(env, update.callback_query, update.update_id);
+  if (update.callback_query) {
+    const registration = await registrationCallback(env, update.callback_query, telegram);
+    return registration ? Response.json(registration) : panoramaVote(env, update.callback_query, update.update_id);
+  }
   const message = update.message;
-  if (message?.chat?.type !== "private" || !Number.isSafeInteger(message.from?.id)) return okay();
+  if (!message?.chat || !Number.isSafeInteger(message.from?.id)) return okay();
   const user = message.from.id;
   const [raw, ...tokens] = (message.text || "").trim().split(/\s+/);
   const args = tokens.join(" ");
-  const command = raw.startsWith("/") ? raw.split("@")[0] : "";
+  if (raw.startsWith('/') && raw.includes('@') && raw.split('@')[1].toLowerCase() !== game.bot) return okay();
+  const command = raw.startsWith("/") ? raw.split("@")[0].toLowerCase() : "";
+  const registration = await registrationMessage(env, message, command, args, telegram);
+  if (registration) return reply(message, registration.text);
+  if (message.chat.type !== 'private') return okay();
   if (["/moderation", "/mute", "/unmute"].includes(command)) return admin(env, ctx, message, command, args, update.update_id);
   const addition = await addLocation(env, message, command, locationPoint, weekCoverageText);
   if (addition !== null) return reply(message, addition);
 
   if (command === "/start") {
-    if (!args) return reply(message, `Открой раунд по кнопке под постом в группе. Хочешь предложить панораму? Напиши /add.\n\nТвой Telegram ID: ${user}`);
+    const invitation = await registrationInvite(env, user);
+    const startReply = text => reply(message, text + invitation);
+    if (!args) return startReply(`Открой раунд по кнопке под постом в группе. Хочешь предложить панораму? Напиши /add.\n\nТвой Telegram ID: ${user}`);
     const suffix = args.startsWith(roundLinkPrefix) ? args.slice(roundLinkPrefix.length) : "";
     const id = validId(suffix) ? Number(suffix) : 0;
     const round = await db(env, "SELECT * FROM rounds WHERE id=?", id).first();
     if (!round) {
       await db(env, "DELETE FROM selected WHERE user=?", user).run();
-      return reply(message, expired);
+      return startReply(expired);
     }
     await db(env, "INSERT INTO selected VALUES(?,?) ON CONFLICT(user) DO UPDATE SET round=excluded.round", user, id).run();
-    if (round.status !== "active" || clock() >= round.ends) return reply(message, expired);
+    if (round.status !== "active" || clock() >= round.ends) return startReply(expired);
     if (round.author_points != null && (round.author_user ?? Number(uploadOwner(env))) === user) {
-      return reply(message, `Твой авторский результат уже учтён: ${round.author_points} / 5000.`);
+      return startReply(`Твой авторский результат уже учтён: ${round.author_points} / 5000.`);
     }
-    if (await db(env, "SELECT 1 FROM guesses WHERE round=? AND user=?", id, user).first()) return reply(message, duplicate);
-    return reply(message, `Раунд #${id}. Открой «Вложения → Геопозиция», выбери точку на карте и отправь её сюда.`);
+    if (await db(env, "SELECT 1 FROM guesses WHERE round=? AND user=?", id, user).first()) return startReply(duplicate);
+    return startReply(`Раунд #${id}. Открой «Вложения → Геопозиция», выбери точку на карте и отправь её сюда.`);
   }
   if (command) return admin(env, ctx, message, command, args, update.update_id);
 

@@ -1,9 +1,9 @@
 export class GoogleDatabase {
-  constructor(sqlite, persist = () => {}) {
+  constructor(sqlite, persist = () => {}, migrateGame = true) {
     this.sqlite = sqlite;
     this.persist = persist;
     this.batching = false;
-    if (migrateCommunityPanoramas(sqlite)) persist(sqlite.export());
+    if (migrateGame && migrateCommunityPanoramas(sqlite)) persist(sqlite.export());
   }
   prepare(sql) {
     const database = this;
