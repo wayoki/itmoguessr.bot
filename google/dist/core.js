@@ -404,14 +404,14 @@ function registrationGreeting(env, message, send) {
       if (!regChanges(saved)) continue;
       const row = unwrap(rq(env, `SELECT name,faculty,course,elo FROM registrations
         WHERE user=? AND public_profile=1 AND status IN ('submitted','approved')`, member.id).first());
-      const label = member.username ? '@' + member.username : member.first_name || 'новый участник';
-      const info = row ? `Информация:\nИмя: ${regHtml(row.name)}\nФакультет: ${regHtml(row.faculty ?? '—')}\nКурс: ${regHtml(row.course ?? '—')}\nЭло: ${row.elo ?? '—'}` : 'Публичная информация пока недоступна. Регистрация — /register в личке бота.';
+      const label = [member.first_name, member.last_name].filter(Boolean).join(' ').trim() || member.username || 'новый участник';
+      const info = row ? `\n\nИнформация:\nИмя: ${regHtml(row.name)}\nФакультет: ${regHtml(row.faculty ?? '—')}\nКурс: ${regHtml(row.course ?? '—')}\nЭло: ${row.elo ?? '—'}` : '';
       let state = 'sent';
       try {
         unwrap(send(env, 'sendMessage', {
           chat_id: message.chat.id,
           parse_mode: 'HTML',
-          text: `У нас пополнение!\nПривет, <a href="tg://user?id=${member.id}">${regHtml(label)}</a>!\n\n${info}`
+          text: `У нас пополнение!\nПривет, <a href="tg://user?id=${member.id}">${regHtml(label)}</a>!${info}`
         }));
       } catch {
         state = 'uncertain';
@@ -463,7 +463,7 @@ function registrationInfo(env, message, args, send) {
     }));
     if (!member?.user || member.user.id !== row.user || regUsername(member.user.username) !== row.username || !['creator', 'administrator', 'member', 'restricted'].includes(member.status) || member.status === 'restricted' && !member.is_member) {
       return {
-        text: 'Не удалось подтвердить актуальный профиль. Участнику нужно написать боту в личку.'
+        text: 'Не удалось подтвердить актуальный профиль.'
       };
     }
   } catch {
@@ -478,14 +478,14 @@ function registrationInfo(env, message, args, send) {
 function registrationMessage(env, message, command, args, send) {
   const explicit = ['/register', '/privacy', '/info', '/registration_retry'].includes(command);
   if (message.location || command && !explicit && !['/add', '/done', '/cancel'].includes(command)) return null;
-  if (message.chat.type !== 'private' && command !== '/info') return null;
-  if (!unwrap(registrationReady(env))) return explicit ? {
+  const privateChat = message.chat.type === 'private';
+  if (!privateChat && (command !== '/info' || !registrationClubChat(env, message.chat))) return null;
+  if (!unwrap(registrationReady(env))) return privateChat && explicit ? {
     text: registrationUnavailable
   } : null;
   try {
     unwrap(advanceCourses(env));
-    if (command === '/info') return registrationInfo(env, message, args, send);
-    if (message.chat.type !== 'private') return null;
+    if (command === '/info') return unwrap(registrationInfo(env, message, args, send));
     if (message.chat.id !== message.from.id) return null;
     unwrap(syncRegistrationUsername(env, message.from));
     const user = message.from.id,
@@ -615,6 +615,9 @@ function registrationMessage(env, message, command, args, send) {
       text: (row.is_itmo ? 'Заявка сохранена. Ожидайте верификации. Доступ к функциям бота откроется после одобрения администратором.' : 'Вы успешно верифицированы! Доступ к боту открыт автоматически.') + '\n\n' + regLinks(env)
     };
   } catch {
+    if (!privateChat) return {
+      text: 'Информация об участнике временно недоступна.'
+    };
     if (!explicit && ['/add', '/done', '/cancel'].includes(command)) return null;
     return {
       text: 'Регистрация временно недоступна. Сохранённая анкета не сброшена; продолжить — /register. Раунды доступны.'
@@ -1988,8 +1991,10 @@ function webhook(env, ctx, request) {
   const args = tokens.join(" ");
   if (raw.startsWith('/') && raw.includes('@') && raw.split('@')[1].toLowerCase() !== game.bot) return okay();
   const command = raw.startsWith("/") ? raw.split("@")[0].toLowerCase() : "";
+  const privateChat = message.chat.type === 'private';
+  if (!privateChat && command !== '/info') return okay();
   const access = unwrap(registrationAccess(env, user));
-  if (!access && command === '/info') return reply(message, unwrap(registrationDeniedPrompt(env, user)));
+  if (!access && command === '/info') return privateChat ? reply(message, unwrap(registrationDeniedPrompt(env, user))) : okay();
   const registration = unwrap(registrationMessage(env, message, command, args, telegram));
   if (registration) return Response.json({
     method: 'sendMessage',
@@ -1998,12 +2003,12 @@ function webhook(env, ctx, request) {
     ...(registration.parse_mode ? {
       parse_mode: registration.parse_mode
     } : {}),
-    ...(message.chat.type === 'private' ? {
+    ...(privateChat ? {
       reply_markup: registration.reply_markup || registrationKeyboard(registration.text)
     } : {})
   });
-  if (!access && !['/cancel', '/done'].includes(command)) return message.chat.type === 'private' || command ? reply(message, unwrap(registrationDeniedPrompt(env, user))) : okay();
-  if (message.chat.type !== 'private') return okay();
+  if (!privateChat) return okay();
+  if (!access && !['/cancel', '/done'].includes(command)) return reply(message, unwrap(registrationDeniedPrompt(env, user)));
   if (["/moderation", "/mute", "/unmute"].includes(command)) return admin(env, ctx, message, command, args, update.update_id);
   const addition = unwrap(addLocation(env, message, command, locationPoint, weekCoverageText));
   if (addition !== null) return reply(message, addition);

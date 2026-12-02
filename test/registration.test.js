@@ -162,7 +162,7 @@ test('public info is opt-in, club-only and never contains ISU or screenshot; mut
   for (const secret of ['000002','private-myitmo','tg://','ИСУ','consent']) assert.ok(!publicCard.includes(secret));
   assert.match((await f.route(group('/info @test_3'))).text, /не найдена/);
   assert.match((await f.route(f.message('/info @test_2'))).text, /общем чате/);
-  assert.match((await f.route({ ...group('/info @test_2'), chat: { id: -10011, type: 'supergroup' } })).text, /общем чате/);
+  assert.equal(await f.route({ ...group('/info @test_2'), chat: { id: -10011, type: 'supergroup' } }), null);
   assert.match((await f.route(group('/info @test_2'), async () => ({ user: { id: 2, username: 'new_handle' }, status: 'member' }))).text, /подтвердить/);
   f.privateSql.prepare('UPDATE registrations SET public_profile=0 WHERE user=2').run();
   assert.equal(await f.route(f.message('/info_off')),null);
@@ -230,15 +230,15 @@ test('a new Telegram owner of a formerly used username can register without inhe
 test('club join greets with linked identity and database fields once, with no private fields', async () => {
   const f = fixture(); await f.complete();
   const join = f.message('', 5, { chat: { id: -10010, type: 'supergroup' },
-    new_chat_members: [{ id: 2, username: 'test_2', first_name: 'Аня' }] });
+    new_chat_members: [{ id: 2, username: 'test_2', first_name: 'Аня', last_name: 'Иванова' }] });
   f.sent.length = 0;
   await registrationGreeting(f.env, join, f.send);
   await registrationGreeting(f.env, join, f.send);
   assert.equal(f.sent.length, 1);
   const post = f.sent[0].body;
   assert.equal(post.chat_id, -10010); assert.equal(post.parse_mode, 'HTML');
-  for (const text of ['У нас пополнение!', 'href="tg://user?id=2"', '@test_2', 'Имя: Аня', 'Факультет: ФИТИП', 'Курс: 4', 'Эло: —']) assert.ok(post.text.includes(text), text);
-  for (const secret of ['000002','private-myitmo','ИСУ']) assert.ok(!post.text.includes(secret));
+  for (const text of ['У нас пополнение!', '<a href="tg://user?id=2">Аня Иванова</a>', 'Имя: Аня', 'Факультет: ФИТИП', 'Курс: 4', 'Эло: —']) assert.ok(post.text.includes(text), text);
+  for (const secret of ['000002','private-myitmo','ИСУ','@test_2']) assert.ok(!post.text.includes(secret));
   await registrationGreeting(f.env, { ...join, message_id: 999, chat: { id: -999, type: 'supergroup' } }, f.send);
   assert.equal(f.sent.length, 1);
 });
@@ -247,16 +247,44 @@ test('hidden and unregistered members get a greeting without a card; HTML is esc
   const f = fixture(); await f.complete(2, '000002', false);
   f.sent.length = 0;
   const join = f.message('', 5, { chat: { id: -10010, type: 'supergroup' },
-    new_chat_members: [{ id: 2, first_name: '<Test & Name>' }, { id: 3, first_name: 'Новый' }, { id: 4, is_bot: true }] });
+    new_chat_members: [{ id: 2, first_name: '<Test & Name>' }, { id: 3, first_name: 'Новый', username: 'test_3' }, { id: 4, is_bot: true }] });
   await registrationGreeting(f.env, join, f.send);
   assert.equal(f.sent.length, 2);
   assert.match(f.sent[0].body.text, /&lt;Test &amp; Name&gt;/);
   assert.ok(!f.sent[0].body.text.includes('ФИТИП'));
+  assert.equal(f.sent[1].body.text, 'У нас пополнение!\nПривет, <a href="tg://user?id=3">Новый</a>!');
   let attempts = 0;
   const failed = { ...join, message_id: 9999, new_chat_members: [{ id: 10, username: 'another' }] };
   const fail = async () => { attempts++; throw new Error('Unconfirmed Telegram send'); };
   await registrationGreeting(f.env, failed, fail); await registrationGreeting(f.env, failed, fail);
   assert.equal(attempts, 1);
+});
+
+test('group messages ignore private commands and never post registration notices', async () => {
+  const f = fixture();
+  f.env.REGISTRATION_REQUIRED = 'true';
+  const call = async (text, user = 2, type = 'supergroup') => {
+    const message = f.message(text, user, { chat: { id: -10010, type } });
+    const response = await worker.fetch(new Request('https://bot.example/telegram', {
+      method: 'POST',
+      headers: { 'X-Telegram-Bot-Api-Secret-Token': 'test-secret' },
+      body: JSON.stringify({ update_id: message.message_id, message }),
+    }), f.env, { waitUntil() {} });
+    assert.equal(response.status, 200);
+    return response.text();
+  };
+  for (const type of ['group', 'supergroup']) {
+    for (const user of [1, 2]) {
+      for (const command of ['/start', '/start@itmoguessr_bot round_v2_1', '/register', '/register@itmoguessr_bot', '/add', '/privacy', 'Привет']) {
+        assert.equal(await call(command, user, type), 'OK', command);
+      }
+    }
+  }
+  assert.equal(await call('/info @test_1'), 'OK');
+  assert.match(JSON.parse(await call('/info @test_2', 1)).text, /не найдена/);
+  f.env.REGISTRATION_ENABLED = 'false';
+  assert.equal(await call('/info @test_2', 1), 'OK');
+  assert.equal(f.privateSql.prepare('SELECT COUNT(*) AS n FROM registrations').get().n, 0);
 });
 
 test('non-ITMO applicants provide only dash, name and ELO and submit without a photo', async () => {

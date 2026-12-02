@@ -111,13 +111,12 @@ export async function registrationGreeting(env, message, send) {
       if (!regChanges(saved)) continue;
       const row = await rq(env, `SELECT name,faculty,course,elo FROM registrations
         WHERE user=? AND public_profile=1 AND status IN ('submitted','approved')`, member.id).first();
-      const label = member.username ? '@' + member.username : member.first_name || 'новый участник';
-      const info = row ? `Информация:\nИмя: ${regHtml(row.name)}\nФакультет: ${regHtml(row.faculty ?? '—')}\nКурс: ${regHtml(row.course ?? '—')}\nЭло: ${row.elo ?? '—'}`
-        : 'Публичная информация пока недоступна. Регистрация — /register в личке бота.';
+      const label = [member.first_name, member.last_name].filter(Boolean).join(' ').trim() || member.username || 'новый участник';
+      const info = row ? `\n\nИнформация:\nИмя: ${regHtml(row.name)}\nФакультет: ${regHtml(row.faculty ?? '—')}\nКурс: ${regHtml(row.course ?? '—')}\nЭло: ${row.elo ?? '—'}` : '';
       let state = 'sent';
       try {
         await send(env, 'sendMessage', { chat_id: message.chat.id, parse_mode: 'HTML',
-          text: `У нас пополнение!\nПривет, <a href="tg://user?id=${member.id}">${regHtml(label)}</a>!\n\n${info}` });
+          text: `У нас пополнение!\nПривет, <a href="tg://user?id=${member.id}">${regHtml(label)}</a>!${info}` });
       } catch { state = 'uncertain'; }
       await rq(env, 'UPDATE registration_welcomes SET status=? WHERE chat=? AND message=? AND user=?', state, message.chat.id, message.message_id, member.id).run();
     }
@@ -163,7 +162,7 @@ async function registrationInfo(env, message, args, send) {
     const member = await send(env, 'getChatMember', { chat_id: message.chat.id, user_id: row.user });
     if (!member?.user || member.user.id !== row.user || regUsername(member.user.username) !== row.username ||
         !['creator','administrator','member','restricted'].includes(member.status) || (member.status === 'restricted' && !member.is_member)) {
-      return { text: 'Не удалось подтвердить актуальный профиль. Участнику нужно написать боту в личку.' };
+      return { text: 'Не удалось подтвердить актуальный профиль.' };
     }
   } catch { return { text: 'Не удалось подтвердить профиль в Telegram. Попробуй позже.' }; }
   return { text: `@${row.username}\nИмя: ${row.name}\nФакультет: ${row.faculty ?? '—'}\nКурс: ${row.course ?? '—'}\nELO: ${row.elo ?? '—'}` };
@@ -172,12 +171,12 @@ async function registrationInfo(env, message, args, send) {
 export async function registrationMessage(env, message, command, args, send) {
   const explicit = ['/register','/privacy','/info','/registration_retry'].includes(command);
   if (message.location || (command && !explicit && !['/add','/done','/cancel'].includes(command))) return null;
-  if (message.chat.type !== 'private' && command !== '/info') return null;
-  if (!await registrationReady(env)) return explicit ? { text: registrationUnavailable } : null;
+  const privateChat = message.chat.type === 'private';
+  if (!privateChat && (command !== '/info' || !registrationClubChat(env, message.chat))) return null;
+  if (!await registrationReady(env)) return privateChat && explicit ? { text: registrationUnavailable } : null;
   try {
     await advanceCourses(env);
-    if (command === '/info') return registrationInfo(env, message, args, send);
-    if (message.chat.type !== 'private') return null;
+    if (command === '/info') return await registrationInfo(env, message, args, send);
     if (message.chat.id !== message.from.id) return null;
     await syncRegistrationUsername(env, message.from);
     const user = message.from.id, mid = message.message_id, now = regNow();
@@ -247,6 +246,7 @@ export async function registrationMessage(env, message, command, args, send) {
     await deliverRegistration(env, row.id, send);
     return { text: (row.is_itmo ? 'Заявка сохранена. Ожидайте верификации. Доступ к функциям бота откроется после одобрения администратором.' : 'Вы успешно верифицированы! Доступ к боту открыт автоматически.') + '\n\n' + regLinks(env) };
   } catch {
+    if (!privateChat) return { text: 'Информация об участнике временно недоступна.' };
     if (!explicit && ['/add','/done','/cancel'].includes(command)) return null;
     return { text: 'Регистрация временно недоступна. Сохранённая анкета не сброшена; продолжить — /register. Раунды доступны.' };
   }

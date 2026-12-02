@@ -1079,14 +1079,16 @@ async function webhook(env, ctx, request) {
   const args = tokens.join(" ");
   if (raw.startsWith('/') && raw.includes('@') && raw.split('@')[1].toLowerCase() !== game.bot) return okay();
   const command = raw.startsWith("/") ? raw.split("@")[0].toLowerCase() : "";
+  const privateChat = message.chat.type === 'private';
+  if (!privateChat && command !== '/info') return okay();
   const access = await registrationAccess(env, user);
-  if (!access && command === '/info') return reply(message, await registrationDeniedPrompt(env,user));
+  if (!access && command === '/info') return privateChat ? reply(message, await registrationDeniedPrompt(env,user)) : okay();
   const registration = await registrationMessage(env, message, command, args, telegram);
   if (registration) return Response.json({ method: 'sendMessage', chat_id: message.chat.id, text: registration.text,
     ...(registration.parse_mode ? {parse_mode:registration.parse_mode} : {}),
-    ...(message.chat.type === 'private' ? {reply_markup: registration.reply_markup || registrationKeyboard(registration.text)} : {}) });
-  if (!access && !['/cancel','/done'].includes(command)) return message.chat.type === 'private' || command ? reply(message, await registrationDeniedPrompt(env,user)) : okay();
-  if (message.chat.type !== 'private') return okay();
+    ...(privateChat ? {reply_markup: registration.reply_markup || registrationKeyboard(registration.text)} : {}) });
+  if (!privateChat) return okay();
+  if (!access && !['/cancel','/done'].includes(command)) return reply(message, await registrationDeniedPrompt(env,user));
   if (["/moderation", "/mute", "/unmute"].includes(command)) return admin(env, ctx, message, command, args, update.update_id);
   const addition = await addLocation(env, message, command, locationPoint, weekCoverageText);
   if (addition !== null) return reply(message, addition);
