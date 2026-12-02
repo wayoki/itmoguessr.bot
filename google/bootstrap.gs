@@ -145,9 +145,9 @@ function assertPrivateRegistrationFile_(id, folder, parent) {
   if (permissions.nextPageToken || permissions.permissions?.length !== 1 ||
       permissions.permissions[0].type !== 'user' || permissions.permissions[0].role !== 'owner') throw new Error('Registration storage has additional access');
 }
-function withGoogleRuntime_(action) {
+function withGoogleRuntime_(action, lockWaitMs = 10000) {
   const lock = LockService.getScriptLock();
-  if (!lock.tryLock(10000)) throw new Error('Bot is busy; retry the request');
+  if (!lock.tryLock(lockWaitMs)) throw new Error('Bot is busy; retry the request');
   let runtime;
   try { runtime = googleRuntime_(); return action(runtime); }
   finally { if (runtime) { runtime.closeRegistration(); runtime.sqlite.close(); } lock.releaseLock(); }
@@ -193,7 +193,7 @@ function doPost(event) {
       }
       runtime.env.DB.prepare("UPDATE google_updates SET status='done' WHERE id=?").bind(updateId).run();
       return telegramAck_();
-    });
+    }, 45000);
   }
   if (!safeEqual_(body.key, properties.getProperty('MEDIA_PREPARER_KEY'))) throw new Error('Forbidden');
   return withGoogleRuntime_(runtime => {
