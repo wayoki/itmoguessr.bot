@@ -631,7 +631,7 @@ function activityAndAccuracy(stats, period, mentions) {
   ];
 }
 
-function progressSection(current, previous, mentions) {
+function progressSection(current, previous, mentions, empty = "Пока нет участников с ростом среднего результата за обе недели.") {
   const ranked = [...current.values()].flatMap((player) => {
     const prior = previous.get(player.user);
     if (!prior || prior.total === 0 || average(player) <= average(prior)) return [];
@@ -640,7 +640,7 @@ function progressSection(current, previous, mentions) {
   return reportSection("Самые прогрессирующие", ranked, ({ improvement }) => {
     const percent = reportNumber.format(improvement);
     return `(улучшил показатели на ${percent === "0" ? "&lt;0,1" : percent}%)`;
-  }, mentions, "Пока нет участников с ростом среднего результата за обе недели.");
+  }, mentions, empty);
 }
 
 export function weeklySummary(rows, start, compare) {
@@ -653,19 +653,20 @@ export function weeklySummary(rows, start, compare) {
   return { text: sections.join("\n\n"), mentions };
 }
 
-export function monthlySummary(rows, mentions, start, end) {
-  const players = playerStats(rows);
+export function monthlySummary(rows, mentions, previousRows, clubUser) {
+  const isPlayer = (row) => !row.club && String(row.user) !== clubUser;
+  const players = playerStats(rows.filter(isPlayer));
+  const previous = playerStats(previousRows.filter(isPlayer));
   const mostMentioned = new Map();
-  for (const entry of mentions) {
+  for (const entry of mentions.filter(isPlayer)) {
     if (!mostMentioned.has(entry.user)) mostMentioned.set(entry.user, { ...entry, count: 0 });
     mostMentioned.get(entry.user).count++;
   }
   const ranked = [...mostMentioned.values()].sort((a, b) => b.count - a.count || a.user - b.user);
   const sections = ["<b>Итоги месяца!</b>"];
   if (players.size) {
-    const firstWeek = playerStats(rows.filter((row) => row.submitted < start + weekSeconds));
-    const lastWeek = playerStats(rows.filter((row) => row.submitted >= end - weekSeconds));
-    sections.push(...activityAndAccuracy(players, "месяц"), progressSection(lastWeek, firstWeek));
+    sections.push(...activityAndAccuracy(players, "месяц"));
+    if (previous.size) sections.push(progressSection(players, previous, undefined, "Пока нет участников с ростом среднего результата за оба месяца."));
   } else {
     sections.push("За месяц никто не сыграл.");
   }
@@ -700,16 +701,24 @@ async function prepareWeeklyReport(env, start, end, now) {
     start, text, JSON.stringify(mentions), now).run();
 }
 
-async function prepareMonthlyReport(env, start, end, now) {
-  const [rows, reports] = await Promise.all([
+export async function monthlyReportText(env, start, end) {
+  const local = parts(start);
+  const previousStart = localEpoch(Date.UTC(+local.year, +local.month - 2, 1) / 1000, "00:00");
+  const [rows, reports, previousReport] = await Promise.all([
     reportGuesses(env, start, end),
     db(env, "SELECT mentions FROM weekly_reports WHERE status='sent' AND updated>=? AND updated<? ORDER BY updated DESC",
       start, end).all(),
+    db(env, "SELECT 1 FROM monthly_reports WHERE month_start=? AND status='sent'", previousStart).first(),
   ]);
-  const mentions = reports.results.flatMap((report) => JSON.parse(report.mentions))
-    .map((entry) => String(entry.user) === uploadOwner(env) ? { ...entry, club: true } : entry);
+  const mentions = reports.results.flatMap((report) => JSON.parse(report.mentions));
+  const previousRows = previousReport ? await reportGuesses(env, previousStart, start) : [];
+  return monthlySummary(rows, mentions, previousRows, uploadOwner(env));
+}
+
+async function prepareMonthlyReport(env, start, end, now) {
+  const text = await monthlyReportText(env, start, end);
   await db(env, "INSERT OR IGNORE INTO monthly_reports(month_start,text,status,updated) VALUES(?,?,'pending',?)",
-    start, monthlySummary(rows, mentions, start, end), now).run();
+    start, text, now).run();
 }
 
 async function publishReport(env, now, window, table, key, prepare) {

@@ -1502,7 +1502,7 @@ function activityAndAccuracy(stats, period, mentions) {
     return `(${reportNumber.format(avg)} ${pointWord[reportPlural.select(avg)]} в среднем)`;
   }, mentions)];
 }
-function progressSection(current, previous, mentions) {
+function progressSection(current, previous, mentions, empty = "Пока нет участников с ростом среднего результата за обе недели.") {
   const ranked = [...current.values()].flatMap(player => {
     const prior = previous.get(player.user);
     if (!prior || prior.total === 0 || average(player) <= average(prior)) return [];
@@ -1516,7 +1516,7 @@ function progressSection(current, previous, mentions) {
   }) => {
     const percent = reportNumber.format(improvement);
     return `(улучшил показатели на ${percent === "0" ? "&lt;0,1" : percent}%)`;
-  }, mentions, "Пока нет участников с ростом среднего результата за обе недели.");
+  }, mentions, empty);
 }
 function weeklySummary(rows, start, compare) {
   const current = playerStats(rows.filter(row => row.submitted >= start));
@@ -1533,10 +1533,12 @@ function weeklySummary(rows, start, compare) {
     mentions
   };
 }
-function monthlySummary(rows, mentions, start, end) {
-  const players = playerStats(rows);
+function monthlySummary(rows, mentions, previousRows, clubUser) {
+  const isPlayer = row => !row.club && String(row.user) !== clubUser;
+  const players = playerStats(rows.filter(isPlayer));
+  const previous = playerStats(previousRows.filter(isPlayer));
   const mostMentioned = new Map();
-  for (const entry of mentions) {
+  for (const entry of mentions.filter(isPlayer)) {
     if (!mostMentioned.has(entry.user)) mostMentioned.set(entry.user, {
       ...entry,
       count: 0
@@ -1546,9 +1548,8 @@ function monthlySummary(rows, mentions, start, end) {
   const ranked = [...mostMentioned.values()].sort((a, b) => b.count - a.count || a.user - b.user);
   const sections = ["<b>Итоги месяца!</b>"];
   if (players.size) {
-    const firstWeek = playerStats(rows.filter(row => row.submitted < start + weekSeconds));
-    const lastWeek = playerStats(rows.filter(row => row.submitted >= end - weekSeconds));
-    sections.push(...activityAndAccuracy(players, "месяц"), progressSection(lastWeek, firstWeek));
+    sections.push(...activityAndAccuracy(players, "месяц"));
+    if (previous.size) sections.push(progressSection(players, previous, undefined, "Пока нет участников с ростом среднего результата за оба месяца."));
   } else {
     sections.push("За месяц никто не сыграл.");
   }
@@ -1584,13 +1585,17 @@ function prepareWeeklyReport(env, start, end, now) {
   } = weeklySummary(rows, start, compare);
   unwrap(db(env, "INSERT OR IGNORE INTO weekly_reports(week_start,text,mentions,status,updated) VALUES(?,?,?,'pending',?)", start, text, JSON.stringify(mentions), now).run());
 }
+function monthlyReportText(env, start, end) {
+  const local = parts(start);
+  const previousStart = localEpoch(Date.UTC(+local.year, +local.month - 2, 1) / 1000, "00:00");
+  const [rows, reports, previousReport] = unwrap(unwrap(gasAll([reportGuesses(env, start, end), db(env, "SELECT mentions FROM weekly_reports WHERE status='sent' AND updated>=? AND updated<? ORDER BY updated DESC", start, end).all(), db(env, "SELECT 1 FROM monthly_reports WHERE month_start=? AND status='sent'", previousStart).first()])));
+  const mentions = reports.results.flatMap(report => JSON.parse(report.mentions));
+  const previousRows = previousReport ? unwrap(reportGuesses(env, previousStart, start)) : [];
+  return monthlySummary(rows, mentions, previousRows, uploadOwner(env));
+}
 function prepareMonthlyReport(env, start, end, now) {
-  const [rows, reports] = unwrap(unwrap(gasAll([reportGuesses(env, start, end), db(env, "SELECT mentions FROM weekly_reports WHERE status='sent' AND updated>=? AND updated<? ORDER BY updated DESC", start, end).all()])));
-  const mentions = reports.results.flatMap(report => JSON.parse(report.mentions)).map(entry => String(entry.user) === uploadOwner(env) ? {
-    ...entry,
-    club: true
-  } : entry);
-  unwrap(db(env, "INSERT OR IGNORE INTO monthly_reports(month_start,text,status,updated) VALUES(?,?,'pending',?)", start, monthlySummary(rows, mentions, start, end), now).run());
+  const text = unwrap(monthlyReportText(env, start, end));
+  unwrap(db(env, "INSERT OR IGNORE INTO monthly_reports(month_start,text,status,updated) VALUES(?,?,'pending',?)", start, text, now).run());
 }
 function publishReport(env, now, window, table, key, prepare) {
   if (!window) return;
@@ -2281,5 +2286,5 @@ function appsScriptSchedule(request, env) {
   unwrap(unwrap(gasAll(work)));
   return okay();
 }
-return { coordinates, filenameLocation, filenameCoordinates, score, activeSlots, remainingWeekSlots, weekCoverage, weekCoverageText, weeklyWindow, monthlyWindow, leaderboard, weeklySummary, monthlySummary, publish, tick, webhook, inventory, scanLocations, mediaMetadata, driveToken, resetTestRounds, GoogleDatabase, migrateCommunityPanoramas, registrationConfigured, registrationMaintenance, academicYear, advancedCourse, registrationSchema: "-- Separate private database. NEVER include this in the game database/export.\nPRAGMA secure_delete=ON;\nCREATE TABLE IF NOT EXISTS registration_starts (user INTEGER PRIMARY KEY);\nCREATE TABLE IF NOT EXISTS registrations (\n  user INTEGER PRIMARY KEY,\n  id TEXT NOT NULL UNIQUE,\n  username TEXT UNIQUE,\n  isu TEXT UNIQUE CHECK(isu IS NULL OR (length(isu)=6 AND isu NOT GLOB '*[^0-9]*')),\n  is_itmo INTEGER CHECK(is_itmo IN (0,1)),\n  name TEXT, faculty TEXT,\n  course TEXT CHECK(course IS NULL OR course IN ('1','2','3','4','1 магистр','2 магистр','?')),\n  academic_year INTEGER,\n  elo INTEGER CHECK(elo IS NULL OR elo BETWEEN 0 AND 99999),\n  step TEXT NOT NULL DEFAULT 'isu',\n  status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft','submitted','approved')),\n  consent_at INTEGER, notice TEXT,\n  public_profile INTEGER NOT NULL DEFAULT 1 CHECK(public_profile IN (0,1)),\n  public_consent_at INTEGER,\n  last_message INTEGER NOT NULL,\n  created INTEGER NOT NULL, updated INTEGER NOT NULL,\n  submitted_at INTEGER,\n  screenshot_file_id TEXT, screenshot_message INTEGER, screenshot_at INTEGER,\n  admin_id INTEGER,\n  photo_delivery TEXT NOT NULL DEFAULT 'ready' CHECK(photo_delivery IN ('ready','sending','sent','uncertain')),\n  card_delivery TEXT NOT NULL DEFAULT 'ready' CHECK(card_delivery IN ('ready','sending','sent','uncertain')),\n  admin_photo INTEGER, admin_card INTEGER,\n  approved_at INTEGER, approved_by INTEGER,\n  verification_notice TEXT NOT NULL DEFAULT 'ready' CHECK(verification_notice IN ('ready','sending','sent','uncertain')),\n  cleanup_state TEXT NOT NULL DEFAULT 'none'\n);\nCREATE TABLE IF NOT EXISTS registration_welcomes (\n  chat INTEGER NOT NULL, message INTEGER NOT NULL, user INTEGER NOT NULL,\n  created INTEGER NOT NULL, status TEXT NOT NULL CHECK(status IN ('sending','sent','uncertain')),\n  PRIMARY KEY(chat,message,user)\n);\n" };
+return { coordinates, filenameLocation, filenameCoordinates, score, activeSlots, remainingWeekSlots, weekCoverage, weekCoverageText, weeklyWindow, monthlyWindow, leaderboard, weeklySummary, monthlySummary, monthlyReportText, publish, tick, webhook, inventory, scanLocations, mediaMetadata, driveToken, resetTestRounds, GoogleDatabase, migrateCommunityPanoramas, registrationConfigured, registrationMaintenance, academicYear, advancedCourse, registrationSchema: "-- Separate private database. NEVER include this in the game database/export.\nPRAGMA secure_delete=ON;\nCREATE TABLE IF NOT EXISTS registration_starts (user INTEGER PRIMARY KEY);\nCREATE TABLE IF NOT EXISTS registrations (\n  user INTEGER PRIMARY KEY,\n  id TEXT NOT NULL UNIQUE,\n  username TEXT UNIQUE,\n  isu TEXT UNIQUE CHECK(isu IS NULL OR (length(isu)=6 AND isu NOT GLOB '*[^0-9]*')),\n  is_itmo INTEGER CHECK(is_itmo IN (0,1)),\n  name TEXT, faculty TEXT,\n  course TEXT CHECK(course IS NULL OR course IN ('1','2','3','4','1 магистр','2 магистр','?')),\n  academic_year INTEGER,\n  elo INTEGER CHECK(elo IS NULL OR elo BETWEEN 0 AND 99999),\n  step TEXT NOT NULL DEFAULT 'isu',\n  status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft','submitted','approved')),\n  consent_at INTEGER, notice TEXT,\n  public_profile INTEGER NOT NULL DEFAULT 1 CHECK(public_profile IN (0,1)),\n  public_consent_at INTEGER,\n  last_message INTEGER NOT NULL,\n  created INTEGER NOT NULL, updated INTEGER NOT NULL,\n  submitted_at INTEGER,\n  screenshot_file_id TEXT, screenshot_message INTEGER, screenshot_at INTEGER,\n  admin_id INTEGER,\n  photo_delivery TEXT NOT NULL DEFAULT 'ready' CHECK(photo_delivery IN ('ready','sending','sent','uncertain')),\n  card_delivery TEXT NOT NULL DEFAULT 'ready' CHECK(card_delivery IN ('ready','sending','sent','uncertain')),\n  admin_photo INTEGER, admin_card INTEGER,\n  approved_at INTEGER, approved_by INTEGER,\n  verification_notice TEXT NOT NULL DEFAULT 'ready' CHECK(verification_notice IN ('ready','sending','sent','uncertain')),\n  cleanup_state TEXT NOT NULL DEFAULT 'none'\n);\nCREATE TABLE IF NOT EXISTS registration_welcomes (\n  chat INTEGER NOT NULL, message INTEGER NOT NULL, user INTEGER NOT NULL,\n  created INTEGER NOT NULL, status TEXT NOT NULL CHECK(status IN ('sending','sent','uncertain')),\n  PRIMARY KEY(chat,message,user)\n);\n" };
 }
