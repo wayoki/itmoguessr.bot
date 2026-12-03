@@ -33,7 +33,6 @@ jobs:
           fi
       - run: python -m unittest discover -s test -p 'test_*.py' -v
       - run: npm run build
-      - run: npm run build:google
       - name: Verify self-contained Worker
         run: node --check dist/server/index.js
 

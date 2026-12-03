@@ -39,6 +39,14 @@ function googlePlatform() {
   let cachedToken;
   return {
     Response: response, uuid: () => Utilities.getUuid(),
+    membershipRequest: (env,user,requestId) => {
+      if(!/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(env.PROFILE_ACCESS_ENDPOINT||'')||!env.PROFILE_ACCESS_KEY)return null;
+      try {
+        const result=request(env.PROFILE_ACCESS_ENDPOINT,{method:'post',contentType:'application/json',payload:JSON.stringify({action:'membership',key:env.PROFILE_ACCESS_KEY,user,request_id:requestId})});
+        if(result.getResponseCode()!==200)return null;
+        return JSON.parse(result.getContentText());
+      }catch(_){return null;}
+    },
     telegram: (env, method, body, contentType, Failure) => send(env, method, body, Failure),
     driveToken: (env, Failure) => cachedToken || (cachedToken = token(env, Failure)),
     driveFetch: (env, path, params, timeout, Failure) => {

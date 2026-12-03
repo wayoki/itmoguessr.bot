@@ -9,7 +9,3 @@ __pycache__/
 wrangler.generated.json
 migration-private/
 .npm-cache/
-registration-private/
-*.sqlite*
-*.db
-*.base64

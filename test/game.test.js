@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import worker, { activeSlots, coordinates, mapsCoordinates, filenameCoordinates, filenameLocation, leaderboard, monthlyReportText, monthlyWindow, multipart, resetTestRounds, score, weeklySummary, weeklyWindow, remainingWeekSlots, weekCoverage, weekCoverageText } from "../index.js";
+import worker, { activeSlots, coordinates, mapsCoordinates, filenameCoordinates, filenameLocation, leaderboard, monthlyWindow, multipart, resetTestRounds, score, weeklySummary, weeklyWindow, remainingWeekSlots, weekCoverage, weekCoverageText } from "../index.js";
 
 const clubMigration = "0003_start_club_rounds.sql";
 const authorPointsMigration = "0006_round_author_points.sql";
@@ -423,7 +423,6 @@ test("first-of-month schedule uses all month scores and published weekly mention
   });
   const player = { user: 42, name: "Макс", username: "test_player" };
   const other = { user: 43, name: "Вне месяца" };
-  const club = { user: 44, name: "ITMOGUESSR*" };
   const round = sql.prepare(`INSERT INTO rounds(${roundColumns}) VALUES(?,?,?,?,?,?,?,?,?,?)`);
   const guess = sql.prepare("INSERT INTO guesses(round,user,name,username,latitude,longitude,announcement,submitted,points) VALUES(?,?,?,?,48,2,'@club',?,?)");
   for (const [index, date, points] of [
@@ -431,21 +430,18 @@ test("first-of-month schedule uses all month scores and published weekly mention
     [2, "2026-11-15T12:00:00+03:00", 4000],
     [3, "2026-11-30T12:00:00+03:00", 3000],
     [4, "2026-12-01T00:00:00+03:00", 5000],
-    [5, "2026-10-10T12:00:00+03:00", 4000],
-    [6, "2026-10-31T12:00:00+03:00", 800],
   ]) {
     const at = unix(date);
     round.run(index, `slot:${index}`, `file:${index}`, 48, 2, "@club", at, index, "closed", at);
     guess.run(index, player.user, player.name, player.username, at, points);
-    if (index <= 3) guess.run(index, club.user, club.name, null, at, 5000);
   }
   sql.exec("UPDATE outbox SET status='sent'");
   const report = sql.prepare("INSERT INTO weekly_reports(week_start,text,mentions,status,updated) VALUES(?,'old',?,?,?)");
-  report.run(1, JSON.stringify([player, player, club, { user: 46, name: "Клубная запись", club: true }]), "sent", unix("2026-11-15T09:30:00+03:00"));
-  report.run(2, JSON.stringify([player, club]), "sent", unix("2026-11-22T09:30:00+03:00"));
+  report.run(1, JSON.stringify([player, player]), "sent", unix("2026-11-15T09:30:00+03:00"));
+  report.run(2, JSON.stringify([player]), "sent", unix("2026-11-22T09:30:00+03:00"));
   report.run(3, JSON.stringify([other]), "pending", unix("2026-11-29T09:30:00+03:00"));
   report.run(4, JSON.stringify([other]), "sent", unix("2026-12-01T00:00:00+03:00"));
-  const env = { DB, BOT_TOKEN: "test-token", TELEGRAM_CHANNEL: "@club", LOCATION_OWNER_ID: "44", MEDIA_PREPARER_KEY: "secret", SCHEDULE_ENABLED: "true" };
+  const env = { DB, BOT_TOKEN: "test-token", TELEGRAM_CHANNEL: "@club", MEDIA_PREPARER_KEY: "secret", SCHEDULE_ENABLED: "true" };
   const wake = () => worker.fetch(new Request("https://bot.example/media/wake", {
     method: "POST", headers: { "X-ITMOGUESSR-Media-Key": "secret" },
   }), env, {});
@@ -453,15 +449,9 @@ test("first-of-month schedule uses all month scores and published weekly mention
   assert.equal((await wake()).status, 200);
   assert.equal(sent.length, 1);
   assert.equal(sent[0].chat_id, "@club");
-  assert.match(sent[0].text, /Итоги месяца!.*3 сыгранных раунда за месяц.*3\s000 очков в среднем.*Самые отметившиеся.*test_player\?profile">Макс<\/a> — 3 упоминания/s);
-  assert.doesNotMatch(sent[0].text, /Вне месяца|ITMOGUESSR|Клубная запись|Самые прогрессирующие/);
+  assert.match(sent[0].text, /Итоги месяца!.*3 сыгранных раунда за месяц.*3\s000 очков в среднем.*улучшил показатели на 50%.*Самые отметившиеся.*test_player\?profile">Макс<\/a> — 3 упоминания/s);
+  assert.doesNotMatch(sent[0].text, /Вне месяца/);
   assert.equal(sql.prepare("SELECT message_id FROM monthly_reports WHERE status='sent'").get().message_id, 112);
-  const { start, end } = monthlyWindow(Date.now() / 1000);
-  sql.prepare("INSERT INTO monthly_reports(month_start,text,status,updated) VALUES(?,'October','sent',?)")
-    .run(unix("2026-10-01T00:00:00+03:00"), start + 34200);
-  const withComparison = await monthlyReportText(env, start, end);
-  assert.match(withComparison, /Самые прогрессирующие.*Макс<\/a> \(улучшил показатели на 25%\)/s);
-  assert.doesNotMatch(withComparison, /ITMOGUESSR|Клубная запись/);
   sql.close();
 });
 

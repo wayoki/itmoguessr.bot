@@ -10,13 +10,14 @@ vm.runInContext(build.sqlBundle + '\n' + build.bundle, context);
 const SQL = context.loadGoogleSqlite();
 const migrationSource = await readFile('google/migration.gs', 'utf8');
 
-function fixture() {
+function fixture(membershipStatus = 'approved') {
   const sent = [];
   const core = context.createGoogleCore({
     Response: Object.assign(function(body, options) { this.body = body; this.status = options?.status ?? 200; }, { json: data => ({ data }) }),
     uuid: () => 'test-id',
     telegram(env, method, body) { sent.push({ method, body }); return { message_id: 100 + sent.length }; },
     driveFetch() { throw new Error('No Drive request expected'); },
+    membershipRequest(env,user,requestId) { return membershipStatus === null ? null : {ok:true,user,request_id:requestId,status:membershipStatus,verified:membershipStatus==='approved'}; },
   });
   const sqlite = new SQL.Database();
   sqlite.run(build.schema);
@@ -28,6 +29,16 @@ function fixture() {
   const owner = (id, extra) => ({ message_id: id, chat: { id: 1, type: 'private' }, from: { id: 1 }, ...extra });
   return { core, env, sent, sqlite, snapshots, request, owner };
 }
+
+test('Google runtime checks Profile before creating upload sessions',()=>{
+  for(const status of ['approved','submitted','unregistered',null]){
+    const f=fixture(status);f.env.PROFILE_ACCESS_ENABLED='true';
+    const reply=f.core.webhook(f.env,{waitUntil(){}},f.request({message_id:99,chat:{id:99,type:'private'},from:{id:99},text:'/add'}));
+    assert.equal(f.env.DB.prepare('SELECT COUNT(*) AS n FROM location_upload_sessions').first('n'),status==='approved'?1:0);
+    assert.match(reply.data.text,status==='approved'?/включён/:status==='submitted'?/Ожидай/:status===null?/Не удалось проверить/:/Пройди регистрацию/);
+    f.sqlite.close();
+  }
+});
 
 test('Google runtime retains location upload, a single guess, scoring and idempotent reveal', () => {
   const { core, env, sent, sqlite, request, owner, snapshots } = fixture();
@@ -161,65 +172,4 @@ test('an existing Apps Script database keeps Telegram media and drafts during th
   new core.GoogleDatabase(old, () => persisted++);
   assert.equal(persisted, 1);
   old.close();
-});
-
-test('Google registration persists independently across restarts and serves only consented public columns', () => {
-  const { core, env, sent, sqlite, request } = fixture();
-  let privateSqlite = new SQL.Database();
-  privateSqlite.run(core.registrationSchema);
-  let snapshot;
-  Object.assign(env, { REGISTRATION_ENABLED: 'true', REGISTRATION_PROCESSING_CONFIRMED: 'v2',
-    REGISTRATION_PRIVACY_NOTICE: 'Тестовый оператор; обращение — в личку администратору.',
-    REGISTRATION_RETENTION_DAYS: '365', REGISTRATION_SCREENSHOT_HOURS: '24', REGISTRATION_STORAGE_VERIFIED: true,
-    REGISTRATION_CHAT_URL: 'https://t.me/test_club', REGISTRATION_CHANNEL_URL: 'https://t.me/test_announcements',
-    REGISTRATION_DISCORD_URL: 'https://discord.gg/test', REGISTRATION_INFO_CHAT: '-10010',
-    REGISTRATION_DB: new core.GoogleDatabase(privateSqlite, bytes => { snapshot = Uint8Array.from(bytes); }, false) });
-  let mid = 1;
-  const message = (text, extra = {}) => ({ message_id: mid++, chat: { id: 2, type: 'private' },
-    from: { id: 2, username: 'test_player' }, text, ...extra });
-  const ctx = { waitUntil: value => value };
-  for (const text of ['/start','/register','000002','Аня','ФИТиП']) core.webhook(env, ctx, request(message(text)));
-  const courseReply = core.webhook(env,ctx,request(message('/register')));
-  const courseButton = courseReply.data.reply_markup.inline_keyboard[0][1];
-  const clicked = core.webhook(env,ctx,{headers:{get:()=> 'secret'},json:()=>({update_id:mid++,callback_query:{id:'course',data:courseButton.callback_data,from:{id:2},message:{message_id:mid,chat:{id:2,type:'private'}}}})});
-  assert.match(clicked.data.text,/2/);
-  core.webhook(env,ctx,request(message('1250')));
-  assert.ok(snapshot);
-  privateSqlite.close();
-  privateSqlite = new SQL.Database(snapshot);
-  env.REGISTRATION_DB = new core.GoogleDatabase(privateSqlite, bytes => { snapshot = Uint8Array.from(bytes); }, false);
-  assert.match(core.webhook(env, ctx, request(message('/register'))).data.text, /Пришли одно фото/);
-  core.webhook(env, ctx, request(message('', { photo: [{ file_id: 'private-test-screenshot' }] })));
-  assert.equal(sent.filter(item => item.method === 'sendPhoto').length, 1);
-  assert.equal(sent.filter(item => item.method === 'sendMessage' && item.body.chat_id===1).length, 0);
-  core.webhook(env, ctx, request(message('/register')));
-  assert.equal(sent.filter(item => item.method === 'sendPhoto').length, 1);
-  assert.equal(sqlite.exec("SELECT COUNT(*) FROM sqlite_master WHERE name='registrations'")[0].values[0][0], 0);
-  const card = env.REGISTRATION_DB.prepare('SELECT * FROM registrations').first();
-  const response = core.webhook(env, ctx, { headers: { get: () => 'secret' }, json: () => ({ update_id: mid++, callback_query: {
-    id: 'approve', data: 'reg_approve:' + card.id, from: { id: 1 }, message: { message_id: card.admin_card, chat: { id: 1, type: 'private' } },
-  } }) });
-  assert.match(response.data.text, /Добавлен/);
-  assert.equal(env.REGISTRATION_DB.prepare('SELECT screenshot_file_id FROM registrations').first('screenshot_file_id'), null);
-  assert.equal(env.REGISTRATION_DB.prepare('SELECT status FROM registrations').first('status'), 'approved');
-  privateSqlite.close(); sqlite.close();
-});
-
-test('private registration ACL guard rejects public, shared, foreign and misplaced storage', async () => {
-  const sandbox = vm.createContext({});
-  vm.runInContext(await readFile('google/bootstrap.gs', 'utf8'), sandbox);
-  let meta = { ownedByMe: true, mimeType: 'text/plain', parents: ['private-folder'], trashed: false };
-  let acl = { permissions: [{ type: 'user', role: 'owner' }] };
-  sandbox.driveRequest_ = (method, path) => ({ getContentText: () => JSON.stringify(path.includes('/permissions?') ? acl : meta) });
-  vm.runInContext("assertPrivateRegistrationFile_('private-file',false,'private-folder')", sandbox);
-  for (const extra of [{ type: 'anyone', role: 'reader' }, { type: 'domain', role: 'reader' }, { type: 'user', role: 'writer' }]) {
-    acl = { permissions: [{ type: 'user', role: 'owner' }, extra] };
-    assert.throws(() => vm.runInContext("assertPrivateRegistrationFile_('private-file',false,'private-folder')", sandbox), /additional access/);
-  }
-  acl = { permissions: [{ type: 'user', role: 'owner' }] };
-  for (const changes of [{ ownedByMe: false }, { trashed: true }, { driveId: 'shared-drive' }, { parents: ['other-folder'] }]) {
-    const original = meta; meta = { ...meta, ...changes };
-    assert.throws(() => vm.runInContext("assertPrivateRegistrationFile_('private-file',false,'private-folder')", sandbox), /not private/);
-    meta = original;
-  }
 });

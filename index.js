@@ -1,5 +1,5 @@
 import { addLocation, telegramLocation, telegramInventory, telegramQueuePoints, uploadOwner, isPanoramaAdmin } from "./locations-add.js";
-import { registrationMessage, registrationCallback, registrationInvite, registrationMaintenance, registrationGreeting, registrationAccess, registrationDeniedPrompt, registrationKeyboard } from "./registration.js";
+import { membershipGuard } from './membership.js';
 
 const game = {
   bot: "itmoguessr_bot",
@@ -631,7 +631,7 @@ function activityAndAccuracy(stats, period, mentions) {
   ];
 }
 
-function progressSection(current, previous, mentions, empty = "Пока нет участников с ростом среднего результата за обе недели.") {
+function progressSection(current, previous, mentions) {
   const ranked = [...current.values()].flatMap((player) => {
     const prior = previous.get(player.user);
     if (!prior || prior.total === 0 || average(player) <= average(prior)) return [];
@@ -640,7 +640,7 @@ function progressSection(current, previous, mentions, empty = "Пока нет �
   return reportSection("Самые прогрессирующие", ranked, ({ improvement }) => {
     const percent = reportNumber.format(improvement);
     return `(улучшил показатели на ${percent === "0" ? "&lt;0,1" : percent}%)`;
-  }, mentions, empty);
+  }, mentions, "Пока нет участников с ростом среднего результата за обе недели.");
 }
 
 export function weeklySummary(rows, start, compare) {
@@ -653,20 +653,19 @@ export function weeklySummary(rows, start, compare) {
   return { text: sections.join("\n\n"), mentions };
 }
 
-export function monthlySummary(rows, mentions, previousRows, clubUser) {
-  const isPlayer = (row) => !row.club && String(row.user) !== clubUser;
-  const players = playerStats(rows.filter(isPlayer));
-  const previous = playerStats(previousRows.filter(isPlayer));
+export function monthlySummary(rows, mentions, start, end) {
+  const players = playerStats(rows);
   const mostMentioned = new Map();
-  for (const entry of mentions.filter(isPlayer)) {
+  for (const entry of mentions) {
     if (!mostMentioned.has(entry.user)) mostMentioned.set(entry.user, { ...entry, count: 0 });
     mostMentioned.get(entry.user).count++;
   }
   const ranked = [...mostMentioned.values()].sort((a, b) => b.count - a.count || a.user - b.user);
   const sections = ["<b>Итоги месяца!</b>"];
   if (players.size) {
-    sections.push(...activityAndAccuracy(players, "месяц"));
-    if (previous.size) sections.push(progressSection(players, previous, undefined, "Пока нет участников с ростом среднего результата за оба месяца."));
+    const firstWeek = playerStats(rows.filter((row) => row.submitted < start + weekSeconds));
+    const lastWeek = playerStats(rows.filter((row) => row.submitted >= end - weekSeconds));
+    sections.push(...activityAndAccuracy(players, "месяц"), progressSection(lastWeek, firstWeek));
   } else {
     sections.push("За месяц никто не сыграл.");
   }
@@ -701,24 +700,16 @@ async function prepareWeeklyReport(env, start, end, now) {
     start, text, JSON.stringify(mentions), now).run();
 }
 
-export async function monthlyReportText(env, start, end) {
-  const local = parts(start);
-  const previousStart = localEpoch(Date.UTC(+local.year, +local.month - 2, 1) / 1000, "00:00");
-  const [rows, reports, previousReport] = await Promise.all([
+async function prepareMonthlyReport(env, start, end, now) {
+  const [rows, reports] = await Promise.all([
     reportGuesses(env, start, end),
     db(env, "SELECT mentions FROM weekly_reports WHERE status='sent' AND updated>=? AND updated<? ORDER BY updated DESC",
       start, end).all(),
-    db(env, "SELECT 1 FROM monthly_reports WHERE month_start=? AND status='sent'", previousStart).first(),
   ]);
-  const mentions = reports.results.flatMap((report) => JSON.parse(report.mentions));
-  const previousRows = previousReport ? await reportGuesses(env, previousStart, start) : [];
-  return monthlySummary(rows, mentions, previousRows, uploadOwner(env));
-}
-
-async function prepareMonthlyReport(env, start, end, now) {
-  const text = await monthlyReportText(env, start, end);
+  const mentions = reports.results.flatMap((report) => JSON.parse(report.mentions))
+    .map((entry) => String(entry.user) === uploadOwner(env) ? { ...entry, club: true } : entry);
   await db(env, "INSERT OR IGNORE INTO monthly_reports(month_start,text,status,updated) VALUES(?,?,'pending',?)",
-    start, text, now).run();
+    start, monthlySummary(rows, mentions, start, end), now).run();
 }
 
 async function publishReport(env, now, window, table, key, prepare) {
@@ -860,7 +851,6 @@ async function tick(env, source) {
     await publishReport(env, now, weeklyWindow(now), "weekly_reports", "week_start", prepareWeeklyReport).catch(logFailure("Weekly report"));
     for (const slot of activeSlots(now)) await publish(env, slot.key, slot.end);
   }
-  await registrationMaintenance(env, telegram, now).catch(() => {});
 }
 
 function reply(message, text) {
@@ -1071,55 +1061,37 @@ async function webhook(env, ctx, request) {
   }
   let update;
   try { update = await request.json(); } catch { return new Response("Bad request", { status: 400 }); }
-  if (update.callback_query) {
-    const registration = await registrationCallback(env, update.callback_query, telegram);
-    if (registration) return Response.json(registration);
-    if (!await registrationAccess(env, update.callback_query.from?.id)) return Response.json({ method: 'answerCallbackQuery', callback_query_id: update.callback_query.id, text: (await registrationDeniedPrompt(env,update.callback_query.from?.id)).slice(0,200) });
-    return panoramaVote(env, update.callback_query, update.update_id);
-  }
+  const botMention = /^\/[a-z_]+@([a-z0-9_]+)/i.exec(update.message?.text?.trim() || '');
+  if (botMention && botMention[1].toLowerCase() !== game.bot) return okay();
+  const membership = await membershipGuard(env, update);
+  if (membership) return Response.json(membership);
+  if (update.callback_query) return panoramaVote(env, update.callback_query, update.update_id);
   const message = update.message;
-  if (!message?.chat || !Number.isSafeInteger(message.from?.id)) return okay();
-  if (message.new_chat_members) {
-    await registrationGreeting(env, message, telegram);
-    return okay();
-  }
+  if (message?.chat?.type !== "private" || !Number.isSafeInteger(message.from?.id)) return okay();
   const user = message.from.id;
   const [raw, ...tokens] = (message.text || "").trim().split(/\s+/);
   const args = tokens.join(" ");
-  if (raw.startsWith('/') && raw.includes('@') && raw.split('@')[1].toLowerCase() !== game.bot) return okay();
-  const command = raw.startsWith("/") ? raw.split("@")[0].toLowerCase() : "";
-  const privateChat = message.chat.type === 'private';
-  if (!privateChat && command !== '/info') return okay();
-  const access = await registrationAccess(env, user);
-  if (!access && command === '/info') return privateChat ? reply(message, await registrationDeniedPrompt(env,user)) : okay();
-  const registration = await registrationMessage(env, message, command, args, telegram);
-  if (registration) return Response.json({ method: 'sendMessage', chat_id: message.chat.id, text: registration.text,
-    ...(registration.parse_mode ? {parse_mode:registration.parse_mode} : {}),
-    ...(privateChat ? {reply_markup: registration.reply_markup || registrationKeyboard(registration.text)} : {}) });
-  if (!privateChat) return okay();
-  if (!access && !['/cancel','/done'].includes(command)) return reply(message, await registrationDeniedPrompt(env,user));
+  const command = raw.startsWith("/") ? raw.split("@")[0] : "";
   if (["/moderation", "/mute", "/unmute"].includes(command)) return admin(env, ctx, message, command, args, update.update_id);
   const addition = await addLocation(env, message, command, locationPoint, weekCoverageText);
   if (addition !== null) return reply(message, addition);
 
   if (command === "/start") {
-    const invitation = await registrationInvite(env, user);
-    const startReply = text => reply(message, text + invitation);
-    if (!args) return startReply(`Открой раунд по кнопке под постом в группе. Хочешь предложить панораму? Напиши /add.\n\nТвой Telegram ID: ${user}`);
+    if (!args) return reply(message, `Открой раунд по кнопке под постом в группе. Хочешь предложить панораму? Напиши /add.\n\nТвой Telegram ID: ${user}`);
     const suffix = args.startsWith(roundLinkPrefix) ? args.slice(roundLinkPrefix.length) : "";
     const id = validId(suffix) ? Number(suffix) : 0;
     const round = await db(env, "SELECT * FROM rounds WHERE id=?", id).first();
     if (!round) {
       await db(env, "DELETE FROM selected WHERE user=?", user).run();
-      return startReply(expired);
+      return reply(message, expired);
     }
     await db(env, "INSERT INTO selected VALUES(?,?) ON CONFLICT(user) DO UPDATE SET round=excluded.round", user, id).run();
-    if (round.status !== "active" || clock() >= round.ends) return startReply(expired);
+    if (round.status !== "active" || clock() >= round.ends) return reply(message, expired);
     if (round.author_points != null && (round.author_user ?? Number(uploadOwner(env))) === user) {
-      return startReply(`Твой авторский результат уже учтён: ${round.author_points} / 5000.`);
+      return reply(message, `Твой авторский результат уже учтён: ${round.author_points} / 5000.`);
     }
-    if (await db(env, "SELECT 1 FROM guesses WHERE round=? AND user=?", id, user).first()) return startReply(duplicate);
-    return startReply(`Раунд #${id}. Открой «Вложения → Геопозиция», выбери точку на карте и отправь её сюда.`);
+    if (await db(env, "SELECT 1 FROM guesses WHERE round=? AND user=?", id, user).first()) return reply(message, duplicate);
+    return reply(message, `Раунд #${id}. Открой «Вложения → Геопозиция», выбери точку на карте и отправь её сюда.`);
   }
   if (command) return admin(env, ctx, message, command, args, update.update_id);
 

@@ -8,7 +8,3 @@ TELEGRAM_ANNOUNCEMENT_CHANNEL=@swidfkjew
 SCHEDULE_ENABLED=false
 # Optional single owner for /add; defaults to the first ADMIN_IDS entry.
 LOCATION_OWNER_ID=
-# Registration remains OFF until private storage and the processing policy are reviewed.
-# Google runtime setup and required private properties: REGISTRATION.md
-REGISTRATION_ENABLED=false
-REGISTRATION_REQUIRED=false

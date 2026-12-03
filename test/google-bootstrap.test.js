@@ -32,24 +32,6 @@ test('Google timer keeps publication and report windows while skipping idle minu
   active='false';label='20:00';vm.runInContext('scheduledCheck()',sandbox);assert.equal(calls,7);
 });
 
-test('authenticated Telegram deliveries wait out the scheduler without relaxing other lock waits',()=>{
-  const waits=[];
-  const properties={getProperty:key=>({GOOGLE_BOT_ACTIVE:'true',WEBHOOK_SECRET:'test-secret',MEDIA_PREPARER_KEY:'media-secret'})[key]};
-  const sandbox=vm.createContext({
-    PropertiesService:{getScriptProperties:()=>properties},
-    LockService:{getScriptLock:()=>({tryLock(ms){waits.push(ms);return false;}})},
-  });
-  vm.runInContext(source,sandbox);
-  sandbox.safeEqual_=(left,right)=>left===right;
-  const post=vm.runInContext('doPost',sandbox);
-  const message=(body,key)=>({parameter:{key},postData:{contents:JSON.stringify(body)}});
-  assert.throws(()=>post(message({update_id:123},'wrong')),/Forbidden/);
-  assert.deepEqual(waits,[]);
-  assert.throws(()=>post(message({update_id:123},'test-secret')),/Bot is busy/);
-  assert.throws(()=>post(message({action:'check',key:'media-secret'})),/Bot is busy/);
-  assert.deepEqual(waits,[45000,10000]);
-});
-
 test('immutable code cache survives eviction and rejects partial or corrupted entries',()=>{
   const values=new Map();let reads=0;
   const text='module'.repeat(10000);
