@@ -8,6 +8,22 @@ function splitDrive_(method,path,body,mime){
 function splitRead_(id){return splitDrive_('get','drive/v3/files/'+encodeURIComponent(id)+'?alt=media').getContentText();}
 function splitCreate_(name,parent,text){const meta={name,mimeType:'text/plain',parents:[parent]};const file=JSON.parse(splitDrive_('post','drive/v3/files',meta,'application/json').getContentText());splitDrive_('patch','upload/drive/v3/files/'+file.id+'?uploadType=media',text);return file.id;}
 function splitHash_(text){return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,text,Utilities.Charset.UTF_8).map(x=>(x&255).toString(16).padStart(2,'0')).join('');}
+function splitRegistrationSnapshot_(snapshot,sqlSource){
+ const SQL=eval(sqlSource+'\nloadGoogleSqlite();'),source=new SQL.Database(Uint8Array.from(Utilities.base64Decode(snapshot))),destination=new SQL.Database();
+ try{
+  const allowed=['registrations','registration_starts','registration_welcomes'];
+  const tables=source.exec("SELECT name,sql FROM sqlite_master WHERE type='table'")[0]?.values||[];
+  if(!tables.some(row=>row[0]==='registrations'))throw new Error('Registration table is missing');
+  for(const name of allowed){
+   const table=tables.find(row=>row[0]===name);if(!table)continue;
+   destination.run(table[1]);
+   const result=source.exec('SELECT * FROM '+name)[0];if(!result)continue;
+   const columns=result.columns.map(x=>'"'+x.replace(/"/g,'""')+'"').join(',');
+   for(const values of result.values)destination.run('INSERT INTO '+name+' ('+columns+') VALUES ('+values.map(()=>'?').join(',')+')',values);
+  }
+  return Utilities.base64Encode(Array.from(destination.export(),x=>x>127?x-256:x));
+ }finally{source.close();destination.close();}
+}
 function transferProfileToNewBot(){
  const p=PropertiesService.getScriptProperties(),env=p.getProperties(),target=env.PROFILE_ENDPOINT,key=env.PROFILE_TRANSFER_KEY;
  if(!/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(target||'')||!key)throw new Error('Set PROFILE_ENDPOINT and PROFILE_TRANSFER_KEY');
@@ -17,8 +33,9 @@ function transferProfileToNewBot(){
   if(!env.REGISTRATION_FILE_ID||!env.REGISTRATION_FOLDER_ID||env.REGISTRATION_FILE_ID===env.DATA_FILE_ID)throw new Error('Expected separate registration storage');
   const config={};for(const [name,value]of Object.entries(env))if(name==='ADMIN_IDS'||/^REGISTRATION_(CHAT_URL|INFO_CHAT|CHANNEL_URL|DISCORD_URL|PRIVACY_NOTICE|RETENTION_POLICY|SCREENSHOT_POLICY|RETENTION_DAYS|SCREENSHOT_HOURS|PROCESSING_CONFIRMED|ENABLED)$/.test(name))config[name]=value;
   if(config.REGISTRATION_ENABLED!=='true')throw new Error('Expected existing active registration configuration');
-  const snapshot=splitRead_(env.REGISTRATION_FILE_ID);
-  splitCreate_('profile-before-split-'+Date.now()+'.base64',env.REGISTRATION_FOLDER_ID,snapshot);
+  const originalSnapshot=splitRead_(env.REGISTRATION_FILE_ID);
+  splitCreate_('profile-before-split-'+Date.now()+'.base64',env.REGISTRATION_FOLDER_ID,originalSnapshot);
+  const snapshot=splitRegistrationSnapshot_(originalSnapshot,splitRead_(env.SQLITE_FILE_ID));
   p.setProperty('REGISTRATION_ENABLED','false');
   let response;
   try{
