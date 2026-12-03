@@ -1,41 +1,26 @@
 {
   "script_id": "1HvBTKjbkkCLVgeejLJr6eNH2T3mJvnO4XEpr_o2E0XSc5V3HAvs0rdR2",
   "status": "live",
+  "role": "game",
   "webapp_url": "https://script.google.com/macros/s/AKfycbxNT6pjMbFB1bnOkJPfI4uoY5fbxCsxle59jOXGKdDIR5L6iSW3Ya7hbJ6OC28JUYmpxg/exec",
-  "live_traffic_migrated": true,
-  "source_commit": "389cc526ee3e3200296f2ff80b98b21e61795123",
-  "target_source_commit": "6fe401d8a058f764311dc8e87b5503d74bd491b2",
-  "database_created": true,
-  "media_source": "telegram",
+  "source_commit": "79fbeca8479e23d3080020a535604be5cab1f510",
+  "core_source_commit": "79fbeca8479e23d3080020a535604be5cab1f510",
+  "controller_source_commit": "79fbeca8479e23d3080020a535604be5cab1f510",
   "runtime_active": true,
-  "public_webapp_approval_pending": false,
-  "core_source_commit": "6fe401d8a058f764311dc8e87b5503d74bd491b2",
-  "source_backup_sites_version": 24,
-  "migrated_counts": {
-    "rounds": 30,
-    "guesses": 143,
-    "locations": 7
+  "registration_enabled": false,
+  "profile_api_enabled": true,
+  "profile_repository": "wayoki/itmoguessr-profile-bot",
+  "media_source": "telegram",
+  "preserved_counts": {
+    "rounds": 53,
+    "guesses": 228,
+    "locations": 40,
+    "outbox": 384,
+    "panorama_votes": 19
   },
-  "legacy_sites_frozen": true,
-  "legacy_scheduler_disabled": true,
-  "controller_source_commit": "73b82e2ef553f6c296ed374adc1029d86766376f",
-  "verified_google_tick": 1795355771,
-  "webhook_direct_http": 200,
-  "actions": "ci_only",
-  "google_deployment_version": 4,
-  "temporary_migration_disabled": true,
-  "source_export_disabled": true,
-  "source_env_revision": 15,
-  "verified_ci_run": 45031482150,
-  "community_panoramas": {
-    "verified_at": "2026-11-25T19:43:05+03:00",
-    "callback_queries_enabled": true,
-    "preserved_counts": {
-      "locations": 21,
-      "location_upload_sessions": 1,
-      "rounds": 36,
-      "guesses": 161,
-      "outbox": 269
-    }
-  }
+  "backup_branch": "backup/before-profile-split-2026-12-03",
+  "pending_updates": 0,
+  "webhook_last_error": null,
+  "schedule_trigger": "scheduledCheck",
+  "verified_at": "2026-12-03T21:03:40+03:00"
 }
