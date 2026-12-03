@@ -6,8 +6,8 @@
     "gzip": true
   },
   "core.js": {
-    "sha256": "4d9a3825168470c6e97d249960affd092d46e915e518dbc506f267d4ba09ea5a",
-    "bytes": 84454,
+    "sha256": "527aca4eecec97ffdd1d6985333f4038c236d4086e5d2d2c7aa940cadc77272f",
+    "bytes": 84492,
     "download": "core.js",
     "gzip": false
   },

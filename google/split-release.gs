@@ -66,7 +66,7 @@ function restoreGameOnly(){
   if(Object.keys(counts).some(t=>count(t)!==counts[t]))throw new Error('Game data changed during validation');
   splitCreate_('game-before-split-'+Date.now()+'.base64',env.DATA_FOLDER_ID,snapshot);
   const coreId=splitCreate_('game-core-'+commit+'.js',env.DATA_FOLDER_ID,coreText),controllerId=splitCreate_('game-controller-'+commit+'.js',env.DATA_FOLDER_ID,controller);
-  p.setProperty('BOT_SPLIT_PREVIOUS_BINDINGS',JSON.stringify({CORE_FILE_ID:env.CORE_FILE_ID,CONTROLLER_FILE_ID:env.CONTROLLER_FILE_ID,SOURCE_COMMIT:env.SOURCE_COMMIT}));
+  if(!env.BOT_SPLIT_PREVIOUS_BINDINGS)p.setProperty('BOT_SPLIT_PREVIOUS_BINDINGS',JSON.stringify({CORE_FILE_ID:env.CORE_FILE_ID,CONTROLLER_FILE_ID:env.CONTROLLER_FILE_ID,SOURCE_COMMIT:env.SOURCE_COMMIT}));
   p.setProperties({CORE_FILE_ID:coreId,CONTROLLER_FILE_ID:controllerId,SOURCE_COMMIT:commit,REGISTRATION_ENABLED:'false',REGISTRATION_REQUIRED:'false',BOT_ROLE:'game'});
   console.log(JSON.stringify({gameOnly:true,sourceCommit:commit,counts,profileIndependent:true}));
  }finally{if(sqlite)sqlite.close();lock.releaseLock();}

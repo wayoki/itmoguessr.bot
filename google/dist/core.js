@@ -298,8 +298,8 @@ function membershipGuard(env, update) {
   if (!Number.isSafeInteger(user)) return null;
   if (String(env.ADMIN_IDS || '').split(/[,\s]+/).includes(String(user)) || String(env.LOCATION_OWNER_ID || '') === String(user)) return null;
   const raw = (message?.text || '').trim().split(/\s+/)[0] || '',
-    command = raw.split('@')[0].toLowerCase();
-  if (raw.includes('@') && raw.split('@')[1].toLowerCase() !== 'itmoguessr_bot') return null;
+    command = raw.startsWith('/') ? raw.split('@')[0].toLowerCase() : '';
+  if (command && raw.includes('@') && raw.split('@')[1].toLowerCase() !== 'itmoguessr_bot') return null;
   const privateMessage = message?.chat?.type === 'private';
   const requires = callback && String(callback.data || '').startsWith('panorama_vote:') || privateMessage && (['/add', '/start'].includes(command) || !command && (message.location || message.photo || message.video || message.text));
   if (!requires) return null;

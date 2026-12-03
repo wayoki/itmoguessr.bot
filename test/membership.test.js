@@ -19,7 +19,7 @@ test('failed or mismatched verification never enters the game database',async()=
   const privateEnv={...env};Object.defineProperty(privateEnv,'DB',{get(){throw new Error('Unverified game access');}});
   for(const reply of [null,{ok:true,user:999,verified:true,status:'approved',request_id:'wrong'}]){
    globalThis.fetch=async()=>{if(!reply)throw new Error('unavailable');return Response.json(reply);};
-   for(const text of ['/add','/start round_99']){
+   for(const text of ['/add','/start round_99','59.93, 30.31','5000','test@example.org']){
     const response=await worker.fetch(new Request('https://game.test/telegram',{method:'POST',headers:{'X-Telegram-Bot-Api-Secret-Token':'webhook-test'},body:JSON.stringify(update(text))}),privateEnv,{waitUntil(){}});
     assert.match((await response.json()).text,/Не удалось проверить/);
    }
