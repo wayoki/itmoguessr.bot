@@ -30,6 +30,22 @@ function fixture(membershipStatus = 'approved') {
   return { core, env, sent, sqlite, snapshots, request, owner };
 }
 
+test('Google runtime refreshes an existing weekly post without including the club', () => {
+  const { core, env, sent, sqlite } = fixture();
+  sqlite.run("INSERT INTO rounds(id,slot,folder,latitude,longitude,chat,ends,status,updated,author_points,author_user) VALUES(1,'manual:weekly','weekly',0,0,'@club',10,'closed',10,5000,1)");
+  sqlite.run("INSERT INTO guesses(round,user,name,latitude,longitude,announcement,submitted,points) VALUES(1,2,'Player',0,0,'@club',5,4000)");
+  sqlite.run("INSERT INTO weekly_reports(week_start,text,status,updated,message_id,mentions) VALUES(1,'Old report','sent',100,777,'[]')");
+  assert.equal(core.refreshWeeklyReport(env, 1).changed, true);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].method, 'editMessageText');
+  assert.equal(sent[0].body.message_id, 777);
+  assert.match(sent[0].body.text, /Player/);
+  assert.doesNotMatch(sent[0].body.text, /ITMOGUESSR/);
+  assert.equal(core.refreshWeeklyReport(env, 1).changed, false);
+  assert.equal(sent.length, 1);
+  sqlite.close();
+});
+
 test('Google runtime checks Profile before creating upload sessions',()=>{
   for(const status of ['approved','submitted','unregistered',null]){
     const f=fixture(status);f.env.PROFILE_ACCESS_ENABLED='true';

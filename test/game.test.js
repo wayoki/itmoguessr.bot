@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import worker, { activeSlots, coordinates, mapsCoordinates, filenameCoordinates, filenameLocation, leaderboard, monthlyWindow, multipart, resetTestRounds, score, weeklySummary, weeklyWindow, remainingWeekSlots, weekCoverage, weekCoverageText } from "../index.js";
+import worker, { activeSlots, coordinates, mapsCoordinates, filenameCoordinates, filenameLocation, leaderboard, monthlyWindow, multipart, refreshWeeklyReport, resetTestRounds, score, weeklySummary, weeklyWindow, remainingWeekSlots, weekCoverage, weekCoverageText } from "../index.js";
 
 const clubMigration = "0003_start_club_rounds.sql";
 const authorPointsMigration = "0006_round_author_points.sql";
@@ -126,6 +126,62 @@ test("weekly top three ranks activity, mean score and percentage improvement", (
   assert.equal(mentions.length, 8);
   assert.equal(mentions.filter(({ user }) => user === 1).length, 3);
   assert.doesNotMatch(weeklySummary(rows, 100, false).text, /Самые прогрессирующие/);
+});
+
+test("weekly rankings exclude the club in both weeks and promote the next player", () => {
+  const rows = [];
+  for (const [user, name, points, club] of [[42, "ITMOGUESSR*", 5000, 1], [43, "Первый", 4000, 0],
+    [44, "Второй", 3000, 0], [45, "Третий", 2000, 0], [46, "ITMOGUESSR fan", 1000, 0]]) {
+    for (const submitted of [101, 102, 103]) rows.push({ user, name, points, club, submitted });
+    rows.push({ user, name, points: points / 2, club, submitted: 99 });
+  }
+  const { text, mentions } = weeklySummary(rows, 100, true);
+  for (const section of text.split("\n\n").slice(1)) {
+    assert.match(section, /1\. .*Первый/);
+    assert.match(section, /2\. .*Второй/);
+    assert.match(section, /3\. .*Третий/);
+  }
+  assert.doesNotMatch(text, /ITMOGUESSR\*/);
+  assert.ok(mentions.every(({ user }) => user !== 42));
+  assert.match(weeklySummary(rows.filter(({ user }) => user === 46), 100, false).text, /ITMOGUESSR fan/);
+  assert.deepEqual(weeklySummary(rows.filter(({ club }) => club), 100, true).mentions, []);
+});
+
+test("refresh edits the published weekly post once and replaces cached award mentions", async (t) => {
+  const { sql, DB } = database();
+  const start = Date.parse("2026-12-06T00:00:00+03:00") / 1000;
+  const published = start + 7 * 86400 + 9.5 * 3600;
+  for (let id = 1; id <= 3; id++) {
+    sql.prepare(`INSERT INTO rounds(${roundColumns},author_points,author_user) VALUES(?,?,?,0,0,'@club',?,?,'closed',?,5000,42)`)
+      .run(id, "manual:" + id, "test:" + id, start + 100 + id, id, start + 100);
+    for (const user of [43, 44, 45, 46]) {
+      sql.prepare("INSERT INTO guesses(round,user,name,latitude,longitude,announcement,submitted,points) VALUES(?,?,?,0,0,'@club',?,?)")
+        .run(id, user, "Player " + user, start + id, 5000 - user);
+    }
+  }
+  sql.prepare("INSERT INTO weekly_reports(week_start,text,mentions,status,updated,message_id) VALUES(?,?,?,'sent',?,777)")
+    .run(start, "Old ITMOGUESSR* report", JSON.stringify([{ user: 42, club: true }]), published);
+  const edited = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.match(url, /\/editMessageText$/);
+    edited.push(JSON.parse(options.body));
+    return Response.json({ ok: true, result: { message_id: 777 } });
+  });
+  const env = { DB, BOT_TOKEN: "test", TELEGRAM_CHANNEL: "@club", LOCATION_OWNER_ID: "42" };
+  assert.deepEqual(await refreshWeeklyReport(env, start), { changed: true, messageId: 777 });
+  assert.equal(edited.length, 1);
+  assert.equal(edited[0].message_id, 777);
+  assert.equal(edited[0].chat_id, "@club");
+  assert.match(edited[0].text, /3\. .*Player 45/);
+  assert.doesNotMatch(edited[0].text, /ITMOGUESSR\*/);
+  const cached = sql.prepare("SELECT * FROM weekly_reports").get();
+  assert.equal(cached.updated, published);
+  assert.ok(JSON.parse(cached.mentions).every(({ user }) => user !== 42));
+  assert.deepEqual(await refreshWeeklyReport(env, start), { changed: false, messageId: 777 });
+  assert.equal(edited.length, 1);
+  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM guesses").get().n, 12);
+  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM rounds").get().n, 3);
+  sql.close();
 });
 
 test("multipart uses Telegram-safe names, inline round ID and no answer coordinates", () => {

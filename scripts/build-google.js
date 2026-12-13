@@ -43,7 +43,7 @@ export async function buildGoogle() {
     function telegram(env, method, body, contentType) { return platform.telegram(env, method, body, contentType, ApiFailure); }
     function upload(env, location, round, source) { return platform.upload(env, location, round, source, ApiFailure, roundPost(round)); }
   `;
-  const names = ['coordinates','filenameLocation','filenameCoordinates','score','activeSlots','remainingWeekSlots','weekCoverage','weekCoverageText','weeklyWindow','monthlyWindow','leaderboard','weeklySummary','monthlySummary','publish','tick','webhook','inventory','scanLocations','mediaMetadata','driveToken','resetTestRounds','GoogleDatabase','migrateCommunityPanoramas'];
+  const names = ['coordinates','filenameLocation','filenameCoordinates','score','activeSlots','remainingWeekSlots','weekCoverage','weekCoverageText','weeklyWindow','monthlyWindow','leaderboard','weeklySummary','monthlySummary','refreshWeeklyReport','publish','tick','webhook','inventory','scanLocations','mediaMetadata','driveToken','resetTestRounds','GoogleDatabase','migrateCommunityPanoramas'];
   const bundle = `function createGoogleCore(platform) {\n${sync}\nconst gasAll = Immediate.all;\nconst TextEncoder = Utf8Encoder; const TextDecoder = Utf8Decoder;\nconst Response = platform.Response; const crypto = { randomUUID: platform.uuid };\n${db}\n${bridges}\n${additions}\n${membership}\n${core}\nreturn { ${names.join(', ')} };\n}\n`;
   const migrations = [];
   for (const name of (await readdir('drizzle')).filter(x => x.endsWith('.sql')).sort()) migrations.push(await readFile('drizzle/' + name, 'utf8'));

@@ -644,6 +644,7 @@ function progressSection(current, previous, mentions) {
 }
 
 export function weeklySummary(rows, start, compare) {
+  rows = rows.filter((row) => !row.club);
   const current = playerStats(rows.filter((row) => row.submitted >= start));
   const title = "<b>Итоги недели!</b>";
   const mentions = [];
@@ -698,6 +699,27 @@ async function prepareWeeklyReport(env, start, end, now) {
   const { text, mentions } = weeklySummary(rows, start, compare);
   await db(env, "INSERT OR IGNORE INTO weekly_reports(week_start,text,mentions,status,updated) VALUES(?,?,?,'pending',?)",
     start, text, JSON.stringify(mentions), now).run();
+}
+
+export async function refreshWeeklyReport(env, start) {
+  const report = await db(env, "SELECT * FROM weekly_reports WHERE week_start=?", start).first();
+  if (report?.status !== "sent" || !Number.isSafeInteger(report.message_id)) {
+    throw new Error("A published weekly report is required");
+  }
+  const compare = Boolean(await db(env, "SELECT 1 FROM weekly_reports WHERE week_start<? AND status='sent' LIMIT 1", start).first());
+  const rows = await reportGuesses(env, compare ? start - weekSeconds : start, start + weekSeconds);
+  const { text, mentions } = weeklySummary(rows, start, compare);
+  const encoded = JSON.stringify(mentions);
+  if (report.text === text && report.mentions === encoded) return { changed: false, messageId: report.message_id };
+  if (report.text !== text) {
+    await telegram(env, "editMessageText", {
+      chat_id: chat(env), message_id: report.message_id, text, parse_mode: "HTML",
+      link_preview_options: { is_disabled: true },
+    });
+  }
+  await db(env, "UPDATE weekly_reports SET text=?,mentions=? WHERE week_start=? AND status='sent' AND message_id=?",
+    text, encoded, start, report.message_id).run();
+  return { changed: true, messageId: report.message_id };
 }
 
 async function prepareMonthlyReport(env, start, end, now) {
