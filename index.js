@@ -700,7 +700,7 @@ async function reportGuesses(env, start, end) {
   const { results } = await db(env, `SELECT * FROM (SELECT g.user,g.name,g.username,g.submitted,g.points,g.latitude,g.longitude,
     r.latitude AS target_latitude,r.longitude AS target_longitude,g.round,g.user=? AS club
     FROM guesses g JOIN rounds r ON r.id=g.round WHERE g.submitted>=? AND g.submitted<?
-      AND (r.author_points IS NULL OR g.user IS NOT COALESCE(r.author_user,?))
+      AND r.status<>'failed' AND (r.author_points IS NULL OR g.user IS NOT COALESCE(r.author_user,?))
     UNION ALL
     SELECT COALESCE(r.author_user,?),r.author_name,NULL,
       COALESCE(CAST(strftime('%s',substr(r.slot,instr(r.slot,':')+1) || CASE
@@ -810,10 +810,11 @@ async function delivery(env, item) {
     return { method: "sendMessage", body: { chat_id: chatId, text: await inventory(env) } };
   }
   if (item.kind === "result") return null;
-  const row = await db(env, `SELECT r.id,r.latitude,r.longitude,r.author_points,r.author_user,r.author_name,g.name,g.username,g.points,g.distance,
+  const row = await db(env, `SELECT r.id,r.status,r.latitude,r.longitude,r.author_points,r.author_user,r.author_name,g.name,g.username,g.points,g.distance,
     g.latitude AS guess_latitude,g.longitude AS guess_longitude,
     EXISTS(SELECT 1 FROM settings WHERE key='correction:' || r.id) AS corrected
     FROM rounds r LEFT JOIN guesses g ON g.round=r.id AND g.user=? WHERE r.id=?`, item.user, item.round).first();
+  if (!row || row.status === "failed") return null;
   const maps = googleMaps(row.latitude, row.longitude);
   if (item.kind === "location") {
     return { method: "sendLocation", body: {
@@ -918,6 +919,28 @@ async function verifyDrive(env) {
     fields: "mimeType,trashed", supportsAllDrives: "true",
   })).json();
   if (meta.trashed || meta.mimeType !== folderMime) throw new Error("Drive root is not a folder");
+}
+
+// Withdraw an early deleted publication without erasing any historical guesses. Failed rounds do not count in reports.
+export async function withdrawEarlyRound(env, id, expectedMessageId) {
+  const round = await db(env, "SELECT * FROM rounds WHERE id=? AND message_id=?", id, expectedMessageId).first();
+  if (!round || !["active", "failed"].includes(round.status) || !round.folder.startsWith("telegram:")) {
+    throw new Error("Expected active Telegram publication not found");
+  }
+  if (await db(env, "SELECT 1 FROM outbox WHERE round=? AND kind IN ('reveal','location') LIMIT 1", id).first()) {
+    throw new Error("Round has already been revealed or queued for reveal");
+  }
+  const guesses = await db(env, "SELECT COUNT(*) AS n FROM guesses WHERE round=?", id).first("n");
+  const messages = (await db(env, "SELECT chat,message_id FROM outbox WHERE round=? AND kind='guess' AND status='sent' AND message_id IS NOT NULL", id).all()).results;
+  if (round.status === "active") {
+    await env.DB.batch([
+      db(env, "UPDATE rounds SET status='failed',updated=? WHERE id=? AND status='active'", clock(), id),
+      db(env, "INSERT INTO settings VALUES('priority_location',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", round.folder),
+    ]);
+  }
+  const next = await telegramLocation(env);
+  if (next?.folder !== round.folder) throw new Error("Withdrawn panorama is not first in queue");
+  return { round: id, excludedGuesses: guesses, requeued: true, messages };
 }
 
 export async function resetTestRounds(env) {

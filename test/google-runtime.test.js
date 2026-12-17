@@ -35,12 +35,14 @@ test('Google runtime refreshes an existing weekly post without including the clu
   sqlite.run("INSERT INTO rounds(id,slot,folder,latitude,longitude,chat,ends,status,updated,author_points,author_user) VALUES(1,'manual:weekly','weekly',0,0,'@club',10,'closed',10,5000,1)");
   sqlite.run("INSERT INTO guesses(round,user,name,latitude,longitude,announcement,submitted,points) VALUES(1,2,'Player',0,0,'@club',5,4000)");
   sqlite.run("INSERT INTO weekly_reports(week_start,text,status,updated,message_id,mentions) VALUES(1,'Old report','sent',100,777,'[]')");
+  sqlite.run("INSERT INTO rounds(id,slot,folder,latitude,longitude,chat,ends,status,updated) VALUES(2,'manual:withdrawn','withdrawn',1,1,'@club',10,'failed',10)");
+  sqlite.run("INSERT INTO guesses(round,user,name,latitude,longitude,announcement,submitted,points) VALUES(2,3,'WithdrawnPlayer',1,1,'@club',5,5000)");
   assert.equal(core.refreshWeeklyReport(env, 1).changed, true);
   assert.equal(sent.length, 1);
   assert.equal(sent[0].method, 'editMessageText');
   assert.equal(sent[0].body.message_id, 777);
   assert.match(sent[0].body.text, /Player/);
-  assert.doesNotMatch(sent[0].body.text, /ITMOGUESSR/);
+  assert.doesNotMatch(sent[0].body.text, /ITMOGUESSR|WithdrawnPlayer/);
   assert.equal(core.refreshWeeklyReport(env, 1).changed, false);
   assert.equal(sent.length, 1);
   sqlite.close();
@@ -235,5 +237,26 @@ test('withdrawn panorama returns to the front of the queue, without deleting its
   assert.equal(env.DB.prepare('SELECT status FROM rounds WHERE id=76').first('status'),'failed');
   core.publish(env,'daily:another',now+500);
   assert.notEqual(sent.filter(x=>x.method==='sendVideo').at(-1).body.video,'video-2');
+  sqlite.close();
+});
+
+
+test('withdrawing an early round preserves guesses, suppresses results and requeues the panorama', () => {
+  const {core,env,sent,sqlite} = fixture();
+  const now = Math.floor(Date.now()/1000);
+  env.MEDIA_SOURCE = 'telegram';
+  sqlite.run("INSERT INTO locations(file_unique_id,file_id,latitude,longitude,author_points,owner,created) VALUES('withdrawn','video-withdrawn',2,2,5000,1,?)",[now]);
+  sqlite.run("INSERT INTO rounds(id,slot,folder,latitude,longitude,chat,ends,status,updated,message_id) VALUES(76,'morning:2026-12-17','telegram:withdrawn',2,2,'@club',?,'active',?,3006)",[now+300,now]);
+  sqlite.run("INSERT INTO guesses(round,user,name,latitude,longitude,announcement,submitted,points) VALUES(76,2,'Player',1,1,'@club',?,8)",[now]);
+  const result = core.withdrawEarlyRound(env,76,3006);
+  assert.equal(result.excludedGuesses,1);
+  assert.equal(result.requeued,true);
+  assert.equal(env.DB.prepare('SELECT status FROM rounds WHERE id=76').first('status'),'failed');
+  assert.equal(env.DB.prepare('SELECT COUNT(*) AS n FROM guesses WHERE round=76').first('n'),1);
+  core.tick(env,'apps_script');
+  assert.equal(sent.length,0);
+  core.publish(env,'daily:next',now+500);
+  assert.equal(sent.find(x=>x.method==='sendVideo').body.video,'video-withdrawn');
+  assert.equal(env.DB.prepare('SELECT id FROM rounds WHERE slot=?').bind('daily:next').first('id'),77);
   sqlite.close();
 });
