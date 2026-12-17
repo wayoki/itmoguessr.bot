@@ -6,7 +6,7 @@ The Telegram bot runs in Google Apps Script. GitHub contains the source, migrati
 The source is deployed to the existing project recorded in google/deployment.json. The public webapp accepts Telegram requests only with the private webhook key; maintenance calls require ITMOGUESSR_MEDIA_KEY. Credentials, answer data and media must never be committed or placed in workflow artifacts.
 
 ## Scheduling
-The Google bot project's every-minute scheduledCheck trigger is the primary clock. It loads the game runtime every minute during the first ten minutes of 09:00, 10:00, 19:00 and 20:00 Moscow time, and every five minutes otherwise. This includes the 09:30 weekly/monthly report slot. GitHub Actions runs CI only. The bot and its timer do not use GitHub maintenance secrets. Obsolete Sites maintenance and video-conversion workflows were removed.
+The Google bot project's every-minute scheduledCheck trigger is the primary clock. It loads the game runtime at 23:59 (close and reveal the daily round), every minute from 00:00 through 00:09 (publish/retry the new daily round), and every five minutes otherwise, Moscow time. This includes the 09:30 weekly/monthly report slot. GitHub Actions runs CI only. The bot and its timer do not use GitHub maintenance secrets. Obsolete Sites maintenance and video-conversion workflows were removed.
 
 The old ITMOGUESSR scheduling script has an intentional early return and no longer calls Sites. Render itmoguessr-media remains suspended. The old ChatGPT scheduling automation remains disabled. No Cloudflare account or R2 subscription is used by the bot runtime.
 
@@ -23,3 +23,5 @@ The source Sites version 24 is retained as a frozen recovery copy. It no longer 
 Apps Script and Drive quotas still apply. The SQLite snapshot guard is 8 MB base64. Keeping the bot running does not require ChatGPT or the owner's computer to remain open. The community panorama release replaces the immutable core asset in private Drive using the reviewed GitHub commit. The existing Apps Script deployment URL and timer stay in use.
 
 Autonomous Google timer tick verified at Unix 1795355771 (22 November 2026, 16:56:11 Moscow). No manual wake call was used to produce this tick. Immutable code caching avoids downloading the SQLite module for every request; game data is always read under the script lock.
+
+The daily release helper (google/daily-schedule-release.gs) preserves the existing database and webhook, extends any currently open legacy scheduled round to 23:59, and starts the daily schedule at the next Moscow midnight without posting an extra panorama. It replaces the primary trigger with dailyScheduleCheck.

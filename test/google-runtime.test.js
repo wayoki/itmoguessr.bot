@@ -59,8 +59,7 @@ test('Google runtime checks Profile before creating upload sessions',()=>{
 test('Google runtime retains location upload, a single guess, scoring and idempotent reveal', () => {
   const { core, env, sent, sqlite, request, owner, snapshots } = fixture();
   const ctx = { waitUntil: value => value };
-  for (const message of [owner(1, { text: '/add' }), owner(2, { video: { file_id: 'video-token', file_unique_id: 'video-unique', file_size: 50000000 } }),
-    owner(3, { text: '55.75, 37.61' }), owner(4, { text: '3' }), owner(5, { text: '4500' }), owner(6, { text: '/done' })]) core.webhook(env, ctx, request(message));
+  for (const message of [owner(1, { text: '/add' }), owner(2, { video: { file_id: 'video-token', file_unique_id: 'video-unique', file_size: 50000000 }, caption: 'https://www.google.com/maps/search/?api=1&query=55.75,37.61' }), owner(4, { text: '3' }), owner(5, { text: '4500' }), owner(6, { text: '/done' })]) core.webhook(env, ctx, request(message));
   assert.equal(env.DB.prepare('SELECT COUNT(*) AS n FROM locations').first('n'), 1);
   core.webhook(env, ctx, request(owner(5, { text: '4500' })));
   assert.equal(env.DB.prepare('SELECT COUNT(*) AS n FROM locations').first('n'), 1);
@@ -72,6 +71,8 @@ test('Google runtime retains location upload, a single guess, scoring and idempo
   assert.equal(sent.filter(x => x.method === 'sendVideo').length, 1);
   const player = (id, extra) => ({ message_id: id, chat: { id: 2, type: 'private' }, from: { id: 2, first_name: 'Test' }, ...extra });
   core.webhook(env, ctx, request(player(6, { text: '/start round_v2_1' })));
+  core.webhook(env, ctx, request(player(70, { text: 'https://www.google.com/maps?q=55.75,37.61' })));
+  assert.equal(env.DB.prepare('SELECT COUNT(*) AS n FROM guesses').first('n'), 0);
   const reply = core.webhook(env, ctx, request(player(7, { location: { latitude: 55.75, longitude: 37.61 } })));
   assert.match(reply.data.text, /5000/);
   core.webhook(env, ctx, request(player(8, { location: { latitude: 0, longitude: 0 } })));
@@ -188,4 +189,31 @@ test('an existing Apps Script database keeps Telegram media and drafts during th
   new core.GoogleDatabase(old, () => persisted++);
   assert.equal(persisted, 1);
   old.close();
+});
+
+test('daily timer publishes only one round, reveals at 23:59 and opens next at midnight', () => {
+  const {core,env,sent,sqlite} = fixture();
+  const date = '2026-12-17';
+  const base = Date.parse(date+'T00:00:00+03:00');
+  const actualNow = vm.runInContext('Date.now', context);
+  context.scheduledNow = base;
+  vm.runInContext('Date.now = () => scheduledNow',context);
+  try {
+    env.MEDIA_SOURCE = 'telegram';
+    for (let i=1;i<=2;i++) sqlite.run('INSERT INTO locations(file_unique_id,file_id,latitude,longitude,author_points,owner,created) VALUES(?,?,?,?,?,?,?)',['unique-'+i,'video-'+i,i,i,5000,1,base/1000]);
+    core.tick(env,'apps_script'); core.tick(env,'apps_script');
+    assert.equal(sent.filter(x=>x.method==='sendVideo').length,1);
+    assert.match(sent.find(x=>x.method==='sendVideo').body.caption,/23:59 МСК/);
+    context.scheduledNow = base+86339*1000;
+    core.tick(env,'apps_script');
+    assert.equal(sent.filter(x=>x.method==='sendLocation').length,0);
+    context.scheduledNow = base+86340*1000;
+    core.tick(env,'apps_script'); core.tick(env,'apps_script');
+    assert.equal(sent.filter(x=>x.method==='sendLocation').length,1);
+    assert.equal(sent.filter(x=>x.method==='sendVideo').length,1);
+    context.scheduledNow = base+86400*1000;
+    core.tick(env,'apps_script'); core.tick(env,'apps_script');
+    assert.equal(sent.filter(x=>x.method==='sendVideo').length,2);
+    assert.equal(env.DB.prepare("SELECT COUNT(*) AS n FROM rounds WHERE status='active'").first('n'),1);
+  } finally { context.actualNow = actualNow; vm.runInContext('Date.now = actualNow',context); sqlite.close(); }
 });

@@ -10,8 +10,7 @@ const game = {
   manualMinutes: 120,
   reportTime: "09:30",
   slots: [
-    { name: "morning", publish: "10:00", reveal: "19:00" },
-    { name: "evening", publish: "20:00", reveal: "09:00" },
+    { name: "daily", publish: "00:00", reveal: "23:59" },
   ],
 };
 const folderMime = "application/vnd.google-apps.folder";
@@ -61,6 +60,7 @@ export function coordinates(name) {
 }
 
 function mapsLink(text) {
+  text = String(text).split("#", 1)[0];
   const match = /^(https:\/\/(?:www\.google\.[a-z.]+|maps\.google\.[a-z.]+|maps\.app\.goo\.gl|goo\.gl))([^\s#]*)$/i.exec(text);
   if (!match) return null;
   const host = match[1].toLowerCase();
@@ -78,14 +78,15 @@ export function mapsCoordinates(text) {
   if (!link || link.short) return null;
   let path;
   try { path = decodeURIComponent(link.path).replace(/\+/g, " "); } catch { return null; }
-  for (const value of path.matchAll(/[?&](?:query|q|ll|cbll|viewpoint)=([^&]+)/gi)) {
-    const match = /^\s*([\d. -]+,\s*[\d.-]+)(?:\s*\([^)]*\))?\s*$/.exec(value[1]);
+  for (const value of path.matchAll(/[?&](?:query|q|ll|cbll|viewpoint|destination|center)=([^&]+)/gi)) {
+    const match = /^\s*(?:loc:)?([+\d. -]+,\s*[+\d.-]+)(?:\s*\([^)]*\))?\s*$/.exec(value[1]);
     const point = match && coordinates(match[1].trim());
     if (point) return point;
   }
   for (const pattern of [
     /!3d(-?[\d.]+)!4d(-?[\d.]+)/g,
     /!1d(-?[\d.]+)!2d(-?[\d.]+)/g,
+    /\/place\/(-?[\d.]+),\s*(-?[\d.]+)(?=[/?]|$)/g,
     /@(-?[\d.]+),(-?[\d.]+)(?=[,/?]|$)/g,
   ]) {
     for (const match of path.matchAll(pattern)) {
@@ -103,13 +104,32 @@ async function mapsRedirect(url) {
   return location;
 }
 
+function messageMapLink(message) {
+  const raw = String(message.text || message.caption || "");
+  const text = raw.trim();
+  const candidates = new Set();
+  if (mapsLink(text)) return text;
+  for (const entity of message.entities || message.caption_entities || []) {
+    const value = entity.type === "text_link" ? entity.url
+      : entity.type === "url" ? raw.slice(entity.offset, entity.offset + entity.length) : "";
+    if (value && mapsLink(value)) candidates.add(value);
+  }
+  if (!candidates.size) {
+    for (const match of text.matchAll(/https:\/\/[^\s<>"']+/gi)) {
+      const value = match[0].replace(/[.)\],;]+$/, "");
+      if (mapsLink(value)) candidates.add(value);
+    }
+  }
+  return candidates.size === 1 ? [...candidates][0] : null;
+}
+
 async function locationPoint(message) {
   const geo = message.location;
   if (geo) {
     return !geo.live_period && Number.isFinite(geo.latitude) && Number.isFinite(geo.longitude) &&
       Math.abs(geo.latitude) <= 90 && Math.abs(geo.longitude) <= 180 ? [geo.latitude, geo.longitude] : null;
   }
-  let text = String(message.text || "").trim();
+  let text = messageMapLink(message) || String(message.text || message.caption || "").trim();
   try {
     for (let hop = 0; hop <= 3; hop++) {
       const point = coordinates(text) || mapsCoordinates(text);
@@ -170,16 +190,14 @@ export function activeSlots(now) {
   );
 }
 
-// Publish dates define the upload week. Sunday's evening round belongs to this week
-// even though its normal reveal is Monday morning.
+// Publish dates define the upload week; each daily round closes before midnight.
 export function remainingWeekSlots(now) {
   const local = parts(now);
   const today = Date.UTC(+local.year, +local.month - 1, +local.day) / 1000;
   const sunday = today + ((7 - new Date(today * 1000).getUTCDay()) % 7) * daySeconds;
   const monday = today - ((new Date(today * 1000).getUTCDay() + 6) % 7) * daySeconds;
   const slots = [];
-  // Include an unfilled round from last night while the scheduler can still start it.
-  for (let day = Math.max(today - daySeconds, monday); day <= sunday; day += daySeconds) {
+  for (let day = Math.max(today, monday); day <= sunday; day += daySeconds) {
     for (const { name, publish, reveal } of game.slots) {
       const start = localEpoch(day, publish);
       const end = localEpoch(day + (reveal < publish ? daySeconds : 0), reveal);
@@ -192,7 +210,9 @@ export function remainingWeekSlots(now) {
 }
 
 export async function weekCoverage(env, now = clock()) {
-  const { sunday, slots } = remainingWeekSlots(now);
+  const { sunday, slots: upcoming } = remainingWeekSlots(now);
+  const start = Number(await db(env, "SELECT value FROM settings WHERE key='daily_schedule_start'").first("value")) || 0;
+  const slots = upcoming.filter((slot) => slot.start >= start);
   const covered = slots.length ? (await db(env,
     `SELECT slot FROM rounds WHERE status<>'failed' AND slot IN (${slots.map(() => "?").join(",")})`,
     ...slots.map((slot) => slot.key)).all()).results : [];
@@ -226,7 +246,7 @@ export async function weekCoverage(env, now = clock()) {
 export async function weekCoverageText(env) {
   const { sunday, remaining, ready, missing, checked } = await weekCoverage(env);
   const [, month, day] = sunday.split("-");
-  const until = `До вечера воскресенья (${day}.${month}), включая раунд в 20:00 МСК`;
+  const until = `До воскресенья (${day}.${month}) включительно (итоги в 23:59 МСК)`;
   if (!missing) return `${until} всё закрыто ✅\nЕщё видео загружать не нужно.`;
   return `${until}:\nОсталось раундов: ${remaining}. В готовой очереди: ${ready}.\n` +
     (checked ? `Осталось загрузить видео: ${missing}.` :
@@ -539,7 +559,7 @@ async function publish(env, slot, end) {
 
 const validUsername = (username) => typeof username === "string" && /^[a-z0-9_]{1,32}$/i.test(username);
 const clubMention = () => `<a href="${game.club.profile}">${game.club.name}</a>`;
-function roundPost(round) {
+export function roundPost(round) {
   const deadline = timeLabel.formatToParts(round.ends * 1000)
     .map(({ type, value }) => type === "hour" ? String(Number(value)) : value).join("");
   const author = round.author_name && Number.isSafeInteger(round.author_user)
@@ -684,7 +704,8 @@ async function reportGuesses(env, start, end) {
     UNION ALL
     SELECT COALESCE(r.author_user,?),r.author_name,NULL,
       COALESCE(CAST(strftime('%s',substr(r.slot,instr(r.slot,':')+1) || CASE
-        WHEN r.slot LIKE 'morning:%' THEN ' 07:00:00' WHEN r.slot LIKE 'evening:%' THEN ' 17:00:00' END) AS INTEGER),r.ends-1),
+        WHEN r.slot LIKE 'morning:%' THEN ' 07:00:00' WHEN r.slot LIKE 'evening:%' THEN ' 17:00:00'
+        WHEN r.slot LIKE 'daily:%' THEN ' 00:00:00+03:00' END) AS INTEGER),r.ends-1),
       r.author_points,r.latitude,r.longitude,r.latitude,r.longitude,r.id,
       r.author_name IS NULL OR r.author_user=?
     FROM rounds r WHERE r.status='closed' AND r.author_points IS NOT NULL AND COALESCE(r.author_user,?) IS NOT NULL
@@ -871,7 +892,8 @@ async function tick(env, source) {
   if (env.SCHEDULE_ENABLED === "true" && paused !== "1") {
     await publishReport(env, now, monthlyWindow(now), "monthly_reports", "month_start", prepareMonthlyReport).catch(logFailure("Monthly report"));
     await publishReport(env, now, weeklyWindow(now), "weekly_reports", "week_start", prepareWeeklyReport).catch(logFailure("Weekly report"));
-    for (const slot of activeSlots(now)) await publish(env, slot.key, slot.end);
+    const start = Number(await db(env, "SELECT value FROM settings WHERE key='daily_schedule_start'").first("value")) || 0;
+    for (const slot of activeSlots(now)) if (slot.start >= start) await publish(env, slot.key, slot.end);
   }
 }
 
@@ -963,6 +985,7 @@ async function admin(env, ctx, message, command, args, updateId) {
         FROM rounds r WHERE r.status='closed' ORDER BY r.ends DESC, r.id DESC LIMIT 1`).first();
       return reply(message, [
         `Расписание: ${env.SCHEDULE_ENABLED !== "true" ? "выключено" : paused === "1" ? "на паузе" : "включено"}.`,
+        "Новый раунд — 00:00 МСК, итоги — 23:59 МСК (ежедневно).",
         `Группа публикаций — ${chat(env)}.`,
         ...(lastTick ? [`Последняя проверка расписания — ${timeLabel.format(Number(lastTick) * 1000)} МСК.`] : []),
         ...(googleTick ? [`Последняя проверка из Google — ${timeLabel.format(Number(googleTick) * 1000)} МСК.`] : []),

@@ -183,8 +183,8 @@ class GoogleDatabase {
 const query = (env, sql, ...args) => env.DB.prepare(sql).bind(...args);
 const uploadOwner = env => String(env.LOCATION_OWNER_ID || String(env.ADMIN_IDS || "").split(/[,\s]+/).find(Boolean) || "");
 const isPanoramaAdmin = (env, user) => String(user) === uploadOwner(env) || String(env.ADMIN_IDS || "").split(/[,\s]+/).includes(String(user));
-const promptMedia = "Пришли одно фото или видео. Выход — /done, отменить текущую локацию — /cancel.";
-const promptPoint = "Пришли ссылку на метку Google Maps, координаты (например, 55.7558, 37.6173) или обычную геопозицию. /cancel — отменить.";
+const promptMedia = "Пришли одно фото или видео. Ссылку на метку Google Maps можно сразу добавить в подпись. Выход — /done, отменить текущую локацию — /cancel.";
+const promptPoint = "Пришли ссылку на метку Google Maps (можно короткую, бот сам возьмёт координаты), координаты (например, 55.7558, 37.6173) или обычную геопозицию. /cancel — отменить.";
 const promptDifficulty = "Укажи сложность числом от 1 до 5. 1 — легко, 5 — очень сложно. /cancel — отменить.";
 const promptScore = "Сколько очков ты набрал? Пришли целое число от 0 до 5000. /cancel — отменить.";
 const prompts = {
@@ -229,9 +229,10 @@ function addLocation(env, message, command, locationPoint, coverage) {
     if (unwrap(query(env, "SELECT 1 FROM locations WHERE file_unique_id=?", media.file_unique_id).first())) {
       return "Эта панорама уже есть в очереди или была сыграна. " + promptMedia;
     }
-    unwrap(query(env, `UPDATE location_upload_sessions SET step='coordinates',last_message=?,file_id=?,file_unique_id=?,media_type=?
-      WHERE user=? AND step='video' AND last_message=?`, id, media.file_id, media.file_unique_id, message.video ? "video" : "photo", user, session.last_message).run());
-    return promptPoint;
+    const point = message.caption ? unwrap(locationPoint(message)) : null;
+    unwrap(query(env, `UPDATE location_upload_sessions SET step=?,last_message=?,file_id=?,file_unique_id=?,media_type=?,latitude=?,longitude=?
+      WHERE user=? AND step='video' AND last_message=?`, point ? "difficulty" : "coordinates", id, media.file_id, media.file_unique_id, message.video ? "video" : "photo", point?.[0] ?? null, point?.[1] ?? null, user, session.last_message).run());
+    return point ? "Координаты найдены. " + promptDifficulty : promptPoint;
   }
   if (session.step === "coordinates") {
     const point = unwrap(locationPoint(message));
@@ -260,7 +261,7 @@ function addLocation(env, message, command, locationPoint, coverage) {
     try {
       weekly = "\n\n" + unwrap(coverage(env));
     } catch {
-      weekly = "\n\nОстаток до вечера воскресенья сейчас не удалось посчитать. Панорама сохранена.";
+      weekly = "\n\nОстаток до воскресенья включительно сейчас не удалось посчитать. Панорама сохранена.";
     }
   }
   return `Сохранено: ${session.latitude}, ${session.longitude}. Твой результат: ${Number(text)} / 5000.${weekly}\n\n${promptMedia}`;
@@ -336,13 +337,9 @@ const game = {
   manualMinutes: 120,
   reportTime: "09:30",
   slots: [{
-    name: "morning",
-    publish: "10:00",
-    reveal: "19:00"
-  }, {
-    name: "evening",
-    publish: "20:00",
-    reveal: "09:00"
+    name: "daily",
+    publish: "00:00",
+    reveal: "23:59"
   }]
 };
 const folderMime = "application/vnd.google-apps.folder";
@@ -411,6 +408,7 @@ function coordinates(name) {
   return Math.abs(point[0]) <= 90 && Math.abs(point[1]) <= 180 ? point : null;
 }
 function mapsLink(text) {
+  text = String(text).split("#", 1)[0];
   const match = /^(https:\/\/(?:www\.google\.[a-z.]+|maps\.google\.[a-z.]+|maps\.app\.goo\.gl|goo\.gl))([^\s#]*)$/i.exec(text);
   if (!match) return null;
   const host = match[1].toLowerCase();
@@ -436,12 +434,12 @@ function mapsCoordinates(text) {
   } catch {
     return null;
   }
-  for (const value of path.matchAll(/[?&](?:query|q|ll|cbll|viewpoint)=([^&]+)/gi)) {
-    const match = /^\s*([\d. -]+,\s*[\d.-]+)(?:\s*\([^)]*\))?\s*$/.exec(value[1]);
+  for (const value of path.matchAll(/[?&](?:query|q|ll|cbll|viewpoint|destination|center)=([^&]+)/gi)) {
+    const match = /^\s*(?:loc:)?([+\d. -]+,\s*[+\d.-]+)(?:\s*\([^)]*\))?\s*$/.exec(value[1]);
     const point = match && coordinates(match[1].trim());
     if (point) return point;
   }
-  for (const pattern of [/!3d(-?[\d.]+)!4d(-?[\d.]+)/g, /!1d(-?[\d.]+)!2d(-?[\d.]+)/g, /@(-?[\d.]+),(-?[\d.]+)(?=[,/?]|$)/g]) {
+  for (const pattern of [/!3d(-?[\d.]+)!4d(-?[\d.]+)/g, /!1d(-?[\d.]+)!2d(-?[\d.]+)/g, /\/place\/(-?[\d.]+),\s*(-?[\d.]+)(?=[/?]|$)/g, /@(-?[\d.]+),(-?[\d.]+)(?=[,/?]|$)/g]) {
     for (const match of path.matchAll(pattern)) {
       const point = coordinates(match[1] + "," + match[2]);
       if (point) return point;
@@ -449,12 +447,29 @@ function mapsCoordinates(text) {
   }
   return null;
 }
+function messageMapLink(message) {
+  const raw = String(message.text || message.caption || "");
+  const text = raw.trim();
+  const candidates = new Set();
+  if (mapsLink(text)) return text;
+  for (const entity of message.entities || message.caption_entities || []) {
+    const value = entity.type === "text_link" ? entity.url : entity.type === "url" ? raw.slice(entity.offset, entity.offset + entity.length) : "";
+    if (value && mapsLink(value)) candidates.add(value);
+  }
+  if (!candidates.size) {
+    for (const match of text.matchAll(/https:\/\/[^\s<>"']+/gi)) {
+      const value = match[0].replace(/[.)\],;]+$/, "");
+      if (mapsLink(value)) candidates.add(value);
+    }
+  }
+  return candidates.size === 1 ? [...candidates][0] : null;
+}
 function locationPoint(message) {
   const geo = message.location;
   if (geo) {
     return !geo.live_period && Number.isFinite(geo.latitude) && Number.isFinite(geo.longitude) && Math.abs(geo.latitude) <= 90 && Math.abs(geo.longitude) <= 180 ? [geo.latitude, geo.longitude] : null;
   }
-  let text = String(message.text || "").trim();
+  let text = messageMapLink(message) || String(message.text || message.caption || "").trim();
   try {
     for (let hop = 0; hop <= 3; hop++) {
       const point = coordinates(text) || mapsCoordinates(text);
@@ -530,7 +545,7 @@ function remainingWeekSlots(now) {
   const sunday = today + (7 - new Date(today * 1000).getUTCDay()) % 7 * daySeconds;
   const monday = today - (new Date(today * 1000).getUTCDay() + 6) % 7 * daySeconds;
   const slots = [];
-  for (let day = Math.max(today - daySeconds, monday); day <= sunday; day += daySeconds) {
+  for (let day = Math.max(today, monday); day <= sunday; day += daySeconds) {
     for (const {
       name,
       publish,
@@ -553,8 +568,10 @@ function remainingWeekSlots(now) {
 function weekCoverage(env, now = clock()) {
   const {
     sunday,
-    slots
+    slots: upcoming
   } = remainingWeekSlots(now);
+  const start = Number(unwrap(db(env, "SELECT value FROM settings WHERE key='daily_schedule_start'").first("value"))) || 0;
+  const slots = upcoming.filter(slot => slot.start >= start);
   const covered = slots.length ? unwrap(db(env, `SELECT slot FROM rounds WHERE status<>'failed' AND slot IN (${slots.map(() => "?").join(",")})`, ...slots.map(slot => slot.key)).all()).results : [];
   const remaining = slots.length - covered.length;
   const ready = unwrap(telegramQueuePoints(env));
@@ -610,7 +627,7 @@ function weekCoverageText(env) {
     checked
   } = unwrap(weekCoverage(env));
   const [, month, day] = sunday.split("-");
-  const until = `До вечера воскресенья (${day}.${month}), включая раунд в 20:00 МСК`;
+  const until = `До воскресенья (${day}.${month}) включительно (итоги в 23:59 МСК)`;
   if (!missing) return `${until} всё закрыто ✅\nЕщё видео загружать не нужно.`;
   return `${until}:\nОсталось раундов: ${remaining}. В готовой очереди: ${ready}.\n` + (checked ? `Осталось загрузить видео: ${missing}.` : `Без учёта непроверенной части Google Drive осталось загрузить видео: ${missing}.`);
 }
@@ -1092,7 +1109,8 @@ function reportGuesses(env, start, end) {
     UNION ALL
     SELECT COALESCE(r.author_user,?),r.author_name,NULL,
       COALESCE(CAST(strftime('%s',substr(r.slot,instr(r.slot,':')+1) || CASE
-        WHEN r.slot LIKE 'morning:%' THEN ' 07:00:00' WHEN r.slot LIKE 'evening:%' THEN ' 17:00:00' END) AS INTEGER),r.ends-1),
+        WHEN r.slot LIKE 'morning:%' THEN ' 07:00:00' WHEN r.slot LIKE 'evening:%' THEN ' 17:00:00'
+        WHEN r.slot LIKE 'daily:%' THEN ' 00:00:00+03:00' END) AS INTEGER),r.ends-1),
       r.author_points,r.latitude,r.longitude,r.latitude,r.longitude,r.id,
       r.author_name IS NULL OR r.author_user=?
     FROM rounds r WHERE r.status='closed' AND r.author_points IS NOT NULL AND COALESCE(r.author_user,?) IS NOT NULL
@@ -1316,7 +1334,8 @@ function tick(env, source) {
   if (env.SCHEDULE_ENABLED === "true" && paused !== "1") {
     unwrap(gasCatch(() => publishReport(env, now, monthlyWindow(now), "monthly_reports", "month_start", prepareMonthlyReport), logFailure("Monthly report")));
     unwrap(gasCatch(() => publishReport(env, now, weeklyWindow(now), "weekly_reports", "week_start", prepareWeeklyReport), logFailure("Weekly report")));
-    for (const slot of activeSlots(now)) unwrap(publish(env, slot.key, slot.end));
+    const start = Number(unwrap(db(env, "SELECT value FROM settings WHERE key='daily_schedule_start'").first("value"))) || 0;
+    for (const slot of activeSlots(now)) if (slot.start >= start) unwrap(publish(env, slot.key, slot.end));
   }
 }
 function reply(message, text) {
@@ -1398,7 +1417,7 @@ function admin(env, ctx, message, command, args, updateId) {
         const lastClosed = unwrap(db(env, `SELECT r.id,
         (SELECT message_id FROM outbox WHERE round=r.id AND kind='reveal' AND status='sent') AS reveal_message
         FROM rounds r WHERE r.status='closed' ORDER BY r.ends DESC, r.id DESC LIMIT 1`).first());
-        return reply(message, [`Расписание: ${env.SCHEDULE_ENABLED !== "true" ? "выключено" : paused === "1" ? "на паузе" : "включено"}.`, `Группа публикаций — ${chat(env)}.`, ...(lastTick ? [`Последняя проверка расписания — ${timeLabel.format(Number(lastTick) * 1000)} МСК.`] : []), ...(googleTick ? [`Последняя проверка из Google — ${timeLabel.format(Number(googleTick) * 1000)} МСК.`] : []), ...active.map(round => round.ends <= now ? `Раунд #${round.id} ждёт раскрытия.` : `Раунд #${round.id} до ${timeLabel.format(round.ends * 1000)} МСК (${round.message_id ? `сообщение #${round.message_id}` : "номер сообщения не сохранён"}).`), ...(!active.some(round => round.ends > now) ? ["Активных раундов нет."] : []), ...(lastClosed ? [`Последний закрытый раунд #${lastClosed.id}. Таблица: ${lastClosed.reveal_message ? `сообщение #${lastClosed.reveal_message}` : "отправка не подтверждена"}.`] : []), `Публикаций с неизвестным исходом: ${publication}.`, ...counts.map(({
+        return reply(message, [`Расписание: ${env.SCHEDULE_ENABLED !== "true" ? "выключено" : paused === "1" ? "на паузе" : "включено"}.`, "Новый раунд — 00:00 МСК, итоги — 23:59 МСК (ежедневно).", `Группа публикаций — ${chat(env)}.`, ...(lastTick ? [`Последняя проверка расписания — ${timeLabel.format(Number(lastTick) * 1000)} МСК.`] : []), ...(googleTick ? [`Последняя проверка из Google — ${timeLabel.format(Number(googleTick) * 1000)} МСК.`] : []), ...active.map(round => round.ends <= now ? `Раунд #${round.id} ждёт раскрытия.` : `Раунд #${round.id} до ${timeLabel.format(round.ends * 1000)} МСК (${round.message_id ? `сообщение #${round.message_id}` : "номер сообщения не сохранён"}).`), ...(!active.some(round => round.ends > now) ? ["Активных раундов нет."] : []), ...(lastClosed ? [`Последний закрытый раунд #${lastClosed.id}. Таблица: ${lastClosed.reveal_message ? `сообщение #${lastClosed.reveal_message}` : "отправка не подтверждена"}.`] : []), `Публикаций с неизвестным исходом: ${publication}.`, ...counts.map(({
           status,
           count
         }) => `Уведомления (${status}): ${count}.`)].join("\n"));
@@ -1807,5 +1826,5 @@ function appsScriptSchedule(request, env) {
   unwrap(unwrap(gasAll(work)));
   return okay();
 }
-return { coordinates, filenameLocation, filenameCoordinates, score, activeSlots, remainingWeekSlots, weekCoverage, weekCoverageText, weeklyWindow, monthlyWindow, leaderboard, weeklySummary, monthlySummary, refreshWeeklyReport, publish, tick, webhook, inventory, scanLocations, mediaMetadata, driveToken, resetTestRounds, GoogleDatabase, migrateCommunityPanoramas };
+return { coordinates, filenameLocation, filenameCoordinates, score, activeSlots, remainingWeekSlots, weekCoverage, weekCoverageText, weeklyWindow, monthlyWindow, leaderboard, weeklySummary, monthlySummary, refreshWeeklyReport, publish, roundPost, tick, webhook, inventory, scanLocations, mediaMetadata, driveToken, resetTestRounds, GoogleDatabase, migrateCommunityPanoramas };
 }

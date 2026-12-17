@@ -25,11 +25,11 @@ test('Google timer keeps publication and report windows while skipping idle minu
   const sandbox=vm.createContext({Date,PropertiesService:{getScriptProperties:()=>({getProperty:()=>active,setProperty(){}})},Utilities:{formatDate:()=>label}});
   vm.runInContext(source,sandbox);
   sandbox.withGoogleRuntime_=action=>action({env:{},core:{tick(){calls++;}}});
-  for(const time of ['9:00','9:09','9:30','10:05','19:02','20:09','12:15']){label=time;vm.runInContext('scheduledCheck()',sandbox);}
+  for(const time of ['23:59','0:00','0:01','0:09','9:30','12:15','23:55']){label=time;vm.runInContext('scheduledCheck()',sandbox);}
   assert.equal(calls,7);
-  for(const time of ['9:11','10:14','12:01']){label=time;vm.runInContext('scheduledCheck()',sandbox);}
+  for(const time of ['0:11','9:01','10:14','19:02','23:58','12:01']){label=time;vm.runInContext('scheduledCheck()',sandbox);}
   assert.equal(calls,7);
-  active='false';label='20:00';vm.runInContext('scheduledCheck()',sandbox);assert.equal(calls,7);
+  active='false';label='23:59';vm.runInContext('scheduledCheck()',sandbox);assert.equal(calls,7);
 });
 
 test('immutable code cache survives eviction and rejects partial or corrupted entries',()=>{

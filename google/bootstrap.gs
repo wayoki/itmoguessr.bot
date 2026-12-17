@@ -133,7 +133,7 @@ function verifyGoogleBot() {
 function scheduledCheck() {
   if (PropertiesService.getScriptProperties().getProperty('GOOGLE_BOT_ACTIVE') !== 'true') return;
   const fields = Utilities.formatDate(new Date(), 'Europe/Moscow', 'H:m').split(':').map(Number);
-  if (!(([9,10,19,20].includes(fields[0]) && fields[1] < 10) || fields[1] % 5 === 0)) return;
+  if (!((fields[0] === 0 && fields[1] < 10) || (fields[0] === 23 && fields[1] === 59) || fields[1] % 5 === 0)) return;
   const started = Date.now();
   const result = withGoogleRuntime_(runtime => runtime.core.tick(runtime.env, 'apps_script'));
   PropertiesService.getScriptProperties().setProperty('last_timer_duration_ms', String(Date.now() - started));

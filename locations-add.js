@@ -2,8 +2,8 @@ const query = (env, sql, ...args) => env.DB.prepare(sql).bind(...args);
 export const uploadOwner = (env) => String(env.LOCATION_OWNER_ID || String(env.ADMIN_IDS || "").split(/[,\s]+/).find(Boolean) || "");
 export const isPanoramaAdmin = (env, user) => String(user) === uploadOwner(env) ||
   String(env.ADMIN_IDS || "").split(/[,\s]+/).includes(String(user));
-const promptMedia = "Пришли одно фото или видео. Выход — /done, отменить текущую локацию — /cancel.";
-const promptPoint = "Пришли ссылку на метку Google Maps, координаты (например, 55.7558, 37.6173) или обычную геопозицию. /cancel — отменить.";
+const promptMedia = "Пришли одно фото или видео. Ссылку на метку Google Maps можно сразу добавить в подпись. Выход — /done, отменить текущую локацию — /cancel.";
+const promptPoint = "Пришли ссылку на метку Google Maps (можно короткую, бот сам возьмёт координаты), координаты (например, 55.7558, 37.6173) или обычную геопозицию. /cancel — отменить.";
 const promptDifficulty = "Укажи сложность числом от 1 до 5. 1 — легко, 5 — очень сложно. /cancel — отменить.";
 const promptScore = "Сколько очков ты набрал? Пришли целое число от 0 до 5000. /cancel — отменить.";
 const prompts = { video: promptMedia, coordinates: promptPoint, difficulty: promptDifficulty, points: promptScore };
@@ -47,10 +47,11 @@ export async function addLocation(env, message, command, locationPoint, coverage
     if (await query(env, "SELECT 1 FROM locations WHERE file_unique_id=?", media.file_unique_id).first()) {
       return "Эта панорама уже есть в очереди или была сыграна. " + promptMedia;
     }
-    await query(env, `UPDATE location_upload_sessions SET step='coordinates',last_message=?,file_id=?,file_unique_id=?,media_type=?
-      WHERE user=? AND step='video' AND last_message=?`, id, media.file_id, media.file_unique_id,
-    message.video ? "video" : "photo", user, session.last_message).run();
-    return promptPoint;
+    const point = message.caption ? await locationPoint(message) : null;
+    await query(env, `UPDATE location_upload_sessions SET step=?,last_message=?,file_id=?,file_unique_id=?,media_type=?,latitude=?,longitude=?
+      WHERE user=? AND step='video' AND last_message=?`, point ? "difficulty" : "coordinates", id, media.file_id, media.file_unique_id,
+    message.video ? "video" : "photo", point?.[0] ?? null, point?.[1] ?? null, user, session.last_message).run();
+    return point ? "Координаты найдены. " + promptDifficulty : promptPoint;
   }
   if (session.step === "coordinates") {
     const point = await locationPoint(message);
@@ -82,7 +83,7 @@ export async function addLocation(env, message, command, locationPoint, coverage
   let weekly = "";
   if (coverage && isPanoramaAdmin(env, user)) {
     try { weekly = "\n\n" + await coverage(env); }
-    catch { weekly = "\n\nОстаток до вечера воскресенья сейчас не удалось посчитать. Панорама сохранена."; }
+    catch { weekly = "\n\nОстаток до воскресенья включительно сейчас не удалось посчитать. Панорама сохранена."; }
   }
   return `Сохранено: ${session.latitude}, ${session.longitude}. Твой результат: ${Number(text)} / 5000.${weekly}\n\n${promptMedia}`;
 }
