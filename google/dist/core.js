@@ -272,7 +272,8 @@ const availableLocation = `NOT EXISTS(
   AND NOT EXISTS(SELECT 1 FROM retired_locations r WHERE r.folder='telegram:' || l.file_unique_id)`;
 function telegramLocation(env, failedFolder) {
   const row = unwrap(query(env, `SELECT l.* FROM locations l WHERE ('telegram:' || l.file_unique_id)<>?
-    AND ${availableLocation} ORDER BY RANDOM() LIMIT 1`, failedFolder || "").first());
+    AND ${availableLocation} ORDER BY (('telegram:' || l.file_unique_id) = COALESCE(
+      (SELECT value FROM settings WHERE key='priority_location'), '')) DESC, RANDOM() LIMIT 1`, failedFolder || "").first());
   return row ? {
     folder: "telegram:" + row.file_unique_id,
     telegramFileId: row.file_id,

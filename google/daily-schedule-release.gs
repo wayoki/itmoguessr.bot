@@ -1,5 +1,5 @@
 // Run from the existing game Apps Script project, with the reviewed commit pinned.
-function installDailyScheduleFromCommit(commit) {
+function installDailyScheduleFromCommit(commit, withdrawnRoundId) {
   if (!/^[a-f0-9]{40}$/.test(commit)) throw new Error('Pin the reviewed release commit');
   const properties = PropertiesService.getScriptProperties();
   const controllerId = properties.getProperty('CONTROLLER_FILE_ID');
@@ -38,19 +38,27 @@ function installDailyScheduleFromCommit(commit) {
     const old = now < deadline ? env.DB.prepare("SELECT * FROM rounds WHERE status='active' AND ends>? AND (slot LIKE 'morning:%' OR slot LIKE 'evening:%') ORDER BY id DESC").bind(now).all().results : [];
     if(old.length > 1 || old.some(r=>!Number.isSafeInteger(r.message_id))) throw new Error('Check current round manually first');
     let captionEdited = false;
+    let requeuedRound = null;
     try {
       // Continue today's existing round, if present; never publish an extra round during cutover.
       const current = old[0];
-      if(current && current.ends !== deadline) {
+      if(current && current.id === withdrawnRoundId && !env.DB.prepare('SELECT COUNT(*) AS n FROM guesses WHERE round=?').bind(current.id).first('n')) {
+        // The owner already removed the early post. Preserve the row and allow this panorama to be republished first.
+        env.DB.prepare("UPDATE rounds SET status='failed',updated=? WHERE id=? AND status='active'").bind(now,current.id).run();
+        env.DB.prepare("INSERT INTO settings VALUES('priority_location',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(current.folder).run();
+        requeuedRound = current.id;
+      } else if(current && current.ends !== deadline) {
         const updated = {...current,ends:deadline};
-        platform.telegram(env,'editMessageCaption',{...core.roundPost(updated),message_id:current.message_id},'application/json',Error);
-        captionEdited = true;
+        if(current.id !== withdrawnRoundId) {
+          platform.telegram(env,'editMessageCaption',{...core.roundPost(updated),message_id:current.message_id},'application/json',Error);
+          captionEdited = true;
+        }
         env.DB.prepare('UPDATE rounds SET ends=? WHERE id=? AND status=\'active\'').bind(deadline,current.id).run();
       }
       env.DB.prepare("INSERT INTO settings VALUES('daily_schedule_start',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(String(midnight+86400)).run();
       if(JSON.stringify(counts())!==JSON.stringify(before)) throw new Error('Game row counts changed');
       properties.setProperties({CORE_FILE_ID:newCoreId,CONTROLLER_FILE_ID:newControllerId,SOURCE_COMMIT:commit});
-      return {source:commit,counts:before,firstNewRoundMsk:Utilities.formatDate(new Date((midnight+86400)*1000),"Europe/Moscow","yyyy-MM-dd HH:mm"),extendedRound:current?.id||null,deadlineMsk:date+' 23:59'};
+      return {source:commit,counts:before,firstNewRoundMsk:Utilities.formatDate(new Date((midnight+86400)*1000),"Europe/Moscow","yyyy-MM-dd HH:mm"),extendedRound:requeuedRound?null:current?.id||null,requeuedRound,deadlineMsk:date+' 23:59'};
     } catch (error) {
       properties.setProperties({CORE_FILE_ID:env.CORE_FILE_ID,CONTROLLER_FILE_ID:controllerId,SOURCE_COMMIT:env.SOURCE_COMMIT});
       tools.driveWrite_(env.DATA_FILE_ID,beforeSnapshot);
@@ -67,6 +75,11 @@ function installDailyScheduleFromCommit(commit) {
   for(const trigger of ScriptApp.getProjectTriggers()) {
     if(trigger.getHandlerFunction()==='scheduledCheck') ScriptApp.deleteTrigger(trigger);
   }
+  // Resume only after the new timer and verified controller are installed. No immediate publish is invoked.
+  tools.withGoogleRuntime_(runtime => {
+    if(runtime.env.SOURCE_COMMIT !== commit) throw new Error('Release binding verification failed');
+    runtime.env.DB.prepare("INSERT INTO settings VALUES('paused','0') ON CONFLICT(key) DO UPDATE SET value=excluded.value").run();
+  });
   console.log(JSON.stringify(result));
   return result;
 }

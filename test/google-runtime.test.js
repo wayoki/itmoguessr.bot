@@ -221,3 +221,19 @@ test('daily timer publishes only one round, reveals at 23:59 and opens next at m
     assert.equal(env.DB.prepare("SELECT COUNT(*) AS n FROM rounds WHERE status='active'").first('n'),1);
   } finally { context.actualNow = actualNow; vm.runInContext('Date.now = actualNow',context); sqlite.close(); }
 });
+
+
+test('withdrawn panorama returns to the front of the queue, without deleting its round', () => {
+  const {core,env,sent,sqlite} = fixture();
+  const now = Math.floor(Date.now()/1000);
+  env.MEDIA_SOURCE = 'telegram';
+  for (let i=1;i<=3;i++) sqlite.run('INSERT INTO locations(file_unique_id,file_id,latitude,longitude,author_points,owner,created) VALUES(?,?,?,?,?,?,?)',['unique-'+i,'video-'+i,i,i,5000,1,now]);
+  sqlite.run("INSERT INTO rounds(id,slot,folder,latitude,longitude,chat,ends,status,updated) VALUES(76,'morning:2026-12-17','telegram:unique-2',2,2,'@club',?,'failed',?)",[now+300,now]);
+  sqlite.run("INSERT INTO settings VALUES('priority_location','telegram:unique-2')");
+  core.publish(env,'daily:next',now+300);
+  assert.equal(sent.find(x=>x.method==='sendVideo').body.video,'video-2');
+  assert.equal(env.DB.prepare('SELECT status FROM rounds WHERE id=76').first('status'),'failed');
+  core.publish(env,'daily:another',now+500);
+  assert.notEqual(sent.filter(x=>x.method==='sendVideo').at(-1).body.video,'video-2');
+  sqlite.close();
+});

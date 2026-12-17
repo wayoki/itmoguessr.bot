@@ -95,7 +95,8 @@ const availableLocation = `NOT EXISTS(
 
 export async function telegramLocation(env, failedFolder) {
   const row = await query(env, `SELECT l.* FROM locations l WHERE ('telegram:' || l.file_unique_id)<>?
-    AND ${availableLocation} ORDER BY RANDOM() LIMIT 1`, failedFolder || "").first();
+    AND ${availableLocation} ORDER BY (('telegram:' || l.file_unique_id) = COALESCE(
+      (SELECT value FROM settings WHERE key='priority_location'), '')) DESC, RANDOM() LIMIT 1`, failedFolder || "").first();
   return row ? { folder: "telegram:" + row.file_unique_id, telegramFileId: row.file_id, mediaType: row.media_type,
     point: [row.latitude, row.longitude], authorPoints: row.author_points, authorUser: row.owner,
     authorName: row.author_name, difficulty: row.difficulty } : null;
