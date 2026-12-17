@@ -201,6 +201,10 @@ test('daily timer publishes only one round, reveals at 23:59 and opens next at m
   try {
     env.MEDIA_SOURCE = 'telegram';
     for (let i=1;i<=2;i++) sqlite.run('INSERT INTO locations(file_unique_id,file_id,latitude,longitude,author_points,owner,created) VALUES(?,?,?,?,?,?,?)',['unique-'+i,'video-'+i,i,i,5000,1,base/1000]);
+    context.scheduledNow = base+7*3600*1000+55*60*1000;
+    core.tick(env,'apps_script');
+    assert.equal(sent.filter(x=>x.method==='sendVideo').length,0);
+    context.scheduledNow = base;
     core.tick(env,'apps_script'); core.tick(env,'apps_script');
     assert.equal(sent.filter(x=>x.method==='sendVideo').length,1);
     assert.match(sent.find(x=>x.method==='sendVideo').body.caption,/23:59 МСК/);

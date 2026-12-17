@@ -754,10 +754,10 @@ const moscowTime = (value) => Date.parse(value + "+03:00") / 1000;
 test("upload week includes Sunday and changes at Monday midnight Moscow time", () => {
   const friday = remainingWeekSlots(moscowTime("2026-11-20T12:00:00"));
   assert.equal(friday.sunday, "2026-11-22");
-  assert.equal(friday.slots.length, 3);
+  assert.equal(friday.slots.length, 2);
   assert.equal(friday.slots.at(-1).key, "daily:2026-11-22");
   assert.equal(remainingWeekSlots(moscowTime("2026-11-20T23:59:00")).slots.length, 2);
-  assert.equal(remainingWeekSlots(moscowTime("2026-11-22T23:58:59")).slots.length, 1);
+  assert.equal(remainingWeekSlots(moscowTime("2026-11-22T23:58:59")).slots.length, 0);
   assert.equal(remainingWeekSlots(moscowTime("2026-11-22T23:59:00")).slots.length, 0);
   const monday = remainingWeekSlots(moscowTime("2026-11-23T00:00:00"));
   assert.equal(monday.sunday, "2026-11-29");
@@ -768,7 +768,7 @@ test("upload week includes Sunday and changes at Monday midnight Moscow time", (
 
 test("weekly stock subtracts reserved scheduled rounds and counts each unused point once", async () => {
   const { sql, DB } = database();
-  const now = moscowTime("2026-11-20T12:00:00");
+  const now = moscowTime("2026-11-20T00:00:00");
   const insertRound = sql.prepare(`INSERT INTO rounds(${roundColumns}) VALUES(?,?,?,0,0,'@club',?,NULL,?,?)`);
   insertRound.run(1, "daily:2026-11-20", "used", now + 100, "active", now);
   insertRound.run(2, "daily:2026-11-21", "reserved", now + 100, "publishing", now);
@@ -792,16 +792,16 @@ test("every saved video updates the Sunday deficit and the last one confirms cov
   t.mock.method(globalThis, "fetch", async () => { throw new Error("Telegram stock needs no external calls"); });
   const { send } = uploadHarness(DB);
   await send({ text: "/add" });
-  for (let i = 1; i <= 3; i++) {
+  for (let i = 1; i <= 2; i++) {
     await send(testVideo("week-" + i));
     await send({ text: `${i}, 10` });
     await send({ text: "1" });
     const result = (await send({ text: "2305" })).text;
     assert.match(result, /воскресенья \(22\.11\).*23:59 МСК/);
-    if (i < 3) assert.ok(result.includes(`Осталось загрузить видео: ${3 - i}.`));
+    if (i < 2) assert.ok(result.includes(`Осталось загрузить видео: ${2 - i}.`));
     else assert.match(result, /всё закрыто ✅/);
   }
-  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM locations").get().n, 3);
+  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM locations").get().n, 2);
   assert.equal(sql.prepare("SELECT step FROM location_upload_sessions").get().step, "video");
   sql.close();
 });
@@ -820,7 +820,7 @@ test("Sunday daily round already published needs no extra videos; Monday starts 
 
 test("weekly stock merges Drive pages, prepared media and Telegram without counting duplicate or pending points", async (t) => {
   const { sql, DB } = database();
-  const now = moscowTime("2026-11-16T12:00:00");
+  const now = moscowTime("2026-11-16T00:00:00");
   t.mock.method(Date, "now", () => now * 1000);
   const keys = await crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 1024,
     publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"]);
@@ -862,7 +862,7 @@ test("a failed Drive check never loses a saved video or presents its deficit as 
   await send({ text: "2" });
   const result = (await send({ text: "2305" })).text;
   assert.match(result, /Сохранено/);
-  assert.match(result, /Без учёта непроверенной части Google Drive.*2/);
+  assert.match(result, /Без учёта непроверенной части Google Drive.*1/);
   assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM locations").get().n, 1);
   assert.equal(sql.prepare("SELECT step FROM location_upload_sessions").get().step, "video");
   sql.close();

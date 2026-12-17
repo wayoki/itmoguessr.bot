@@ -201,7 +201,7 @@ export function remainingWeekSlots(now) {
     for (const { name, publish, reveal } of game.slots) {
       const start = localEpoch(day, publish);
       const end = localEpoch(day + (reveal < publish ? daySeconds : 0), reveal);
-      if (end > now) slots.push({
+      if (start + 60 > now) slots.push({
         key: `${name}:${new Date(day * 1000).toISOString().slice(0, 10)}`, start, end,
       });
     }
@@ -893,7 +893,10 @@ async function tick(env, source) {
     await publishReport(env, now, monthlyWindow(now), "monthly_reports", "month_start", prepareMonthlyReport).catch(logFailure("Monthly report"));
     await publishReport(env, now, weeklyWindow(now), "weekly_reports", "week_start", prepareWeeklyReport).catch(logFailure("Weekly report"));
     const start = Number(await db(env, "SELECT value FROM settings WHERE key='daily_schedule_start'").first("value")) || 0;
-    for (const slot of activeSlots(now)) if (slot.start >= start) await publish(env, slot.key, slot.end);
+    for (const slot of activeSlots(now)) {
+      // Do not catch up a missed midnight publication later in the day.
+      if (slot.start >= start && now < slot.start + 60) await publish(env, slot.key, slot.end);
+    }
   }
 }
 

@@ -6,7 +6,7 @@ The Telegram bot runs in Google Apps Script. GitHub contains the source, migrati
 The source is deployed to the existing project recorded in google/deployment.json. The public webapp accepts Telegram requests only with the private webhook key; maintenance calls require ITMOGUESSR_MEDIA_KEY. Credentials, answer data and media must never be committed or placed in workflow artifacts.
 
 ## Scheduling
-The Google bot project's every-minute scheduledCheck trigger is the primary clock. It loads the game runtime at 23:59 (close and reveal the daily round), every minute from 00:00 through 00:09 (publish/retry the new daily round), and every five minutes otherwise, Moscow time. This includes the 09:30 weekly/monthly report slot. GitHub Actions runs CI only. The bot and its timer do not use GitHub maintenance secrets. Obsolete Sites maintenance and video-conversion workflows were removed.
+The Google bot project's every-minute scheduledCheck trigger is the primary clock. It loads the game runtime at 23:59 (close and reveal the daily round), at 00:00 (publish the new daily round; never catch up a missed publication later in the day), and every five minutes otherwise, Moscow time. This includes the 09:30 weekly/monthly report slot. GitHub Actions runs CI only. The bot and its timer do not use GitHub maintenance secrets. Obsolete Sites maintenance and video-conversion workflows were removed.
 
 The old ITMOGUESSR scheduling script has an intentional early return and no longer calls Sites. Render itmoguessr-media remains suspended. The old ChatGPT scheduling automation remains disabled. No Cloudflare account or R2 subscription is used by the bot runtime.
 

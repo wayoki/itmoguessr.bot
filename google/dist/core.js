@@ -553,7 +553,7 @@ function remainingWeekSlots(now) {
     } of game.slots) {
       const start = localEpoch(day, publish);
       const end = localEpoch(day + (reveal < publish ? daySeconds : 0), reveal);
-      if (end > now) slots.push({
+      if (start + 60 > now) slots.push({
         key: `${name}:${new Date(day * 1000).toISOString().slice(0, 10)}`,
         start,
         end
@@ -1335,7 +1335,9 @@ function tick(env, source) {
     unwrap(gasCatch(() => publishReport(env, now, monthlyWindow(now), "monthly_reports", "month_start", prepareMonthlyReport), logFailure("Monthly report")));
     unwrap(gasCatch(() => publishReport(env, now, weeklyWindow(now), "weekly_reports", "week_start", prepareWeeklyReport), logFailure("Weekly report")));
     const start = Number(unwrap(db(env, "SELECT value FROM settings WHERE key='daily_schedule_start'").first("value"))) || 0;
-    for (const slot of activeSlots(now)) if (slot.start >= start) unwrap(publish(env, slot.key, slot.end));
+    for (const slot of activeSlots(now)) {
+      if (slot.start >= start && now < slot.start + 60) unwrap(publish(env, slot.key, slot.end));
+    }
   }
 }
 function reply(message, text) {
