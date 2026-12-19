@@ -507,8 +507,8 @@ test("first-of-month schedule uses all month scores and published weekly mention
   assert.equal((await wake()).status, 200);
   assert.equal(sent.length, 1);
   assert.equal(sent[0].chat_id, "@club");
-  assert.match(sent[0].text, /Итоги месяца!.*3 сыгранных раунда за месяц.*3\s000 очков в среднем.*улучшил показатели на 50%.*Самые отметившиеся.*test_player\?profile">Макс<\/a> — 3 упоминания/s);
-  assert.doesNotMatch(sent[0].text, /Вне месяца/);
+  assert.match(sent[0].text, /Итоги месяца!.*3 сыгранных раунда за месяц.*3\s000 очков в среднем.*Самые отметившиеся.*test_player\?profile">Макс<\/a> — 3 упоминания/s);
+  assert.doesNotMatch(sent[0].text, /Вне месяца|Самые прогрессирующие/);
   assert.equal(sql.prepare("SELECT message_id FROM monthly_reports WHERE status='sent'").get().message_id, 112);
   sql.close();
 });
@@ -946,4 +946,21 @@ test("participant photo, creator score, club guess, moderation and editable vote
   await send({ text: "/unmute 121" });
   assert.match((await send({ ...author, text: "/add" }, 121)).text, /включён/);
   sql.close();
+});
+
+test("weekly output retains its original wording when averages fall", () => {
+  const { text } = weeklySummary([
+    { user: 2, name: "Player", submitted: 101, points: 2000 },
+    { user: 2, name: "Player", submitted: 99, points: 2500 },
+  ], 100, true);
+  assert.equal(text, `<b>Итоги недели!</b>
+
+<b>Самые активные:</b>
+1. <a href="tg://user?id=2">Player</a> (1 сыгранный раунд за неделю)
+
+<b>Самые точные:</b>
+1. <a href="tg://user?id=2">Player</a> (2\u00a0000 очков в среднем)
+
+<b>Самые прогрессирующие:</b>
+Пока нет участников с ростом среднего результата за обе недели.`);
 });

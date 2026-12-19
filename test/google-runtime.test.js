@@ -260,3 +260,44 @@ test('withdrawing an early round preserves guesses, suppresses results and reque
   assert.equal(env.DB.prepare('SELECT id FROM rounds WHERE slot=?').bind('daily:next').first('id'),77);
   sqlite.close();
 });
+
+test('January Apps Script tick compares full December and November without a prior sent report', () => {
+  const { core, env, sent, sqlite } = fixture();
+  const midnight = date => Date.parse(date + 'T00:00:00+03:00') / 1000;
+  env.LOCATION_OWNER_ID = '44';
+  const rounds = [
+    ['2026-11-01', 1000, 2000], ['2026-11-30', 4000, 2000],
+    ['2026-12-01', 1000, 1000], ['2026-12-15', 2000, 4000], ['2026-12-31', 3000, 2500],
+    ['2027-01-01', 5000, 5000], ['2026-12-20', 5000, 5000, 'failed'],
+  ];
+  for (const [i, [date, decline, growth, status = 'closed']] of rounds.entries()) {
+    const at = midnight(date);
+    sqlite.run("INSERT INTO rounds(id,slot,folder,latitude,longitude,chat,ends,status,updated) VALUES(?,?,?,0,0,'@club',?,?,?)",
+      [i + 1, 'manual:' + i, 'folder' + i, at, status, at]);
+    for (const [user, name, points] of [[42, 'Decline', decline], [43, 'Growth', growth], [44, 'Club', i < 2 ? 500 : 5000]]) {
+      sqlite.run("INSERT INTO guesses(round,user,name,latitude,longitude,announcement,submitted,points) VALUES(?,?,?,0,0,'@club',?,?)",
+        [i + 1, user, name, at, points]);
+    }
+  }
+  sqlite.run("UPDATE outbox SET status='sent'");
+  sqlite.run("INSERT INTO weekly_reports(week_start,text,status,updated,mentions) VALUES(1,'old','sent',?,?)",
+    [midnight('2026-12-15'), JSON.stringify([{user:44,name:'Club'}, {user:45,name:'Flagged',club:true}, {user:43,name:'Growth'}])]);
+  const actualNow = vm.runInContext('Date.now', context);
+  vm.runInContext("Date.now = () => Date.parse('2027-01-01T09:30:00+03:00')", context);
+  try {
+    core.tick(env, 'apps_script');
+    assert.equal(sent.length, 1);
+    const { text } = sent[0].body;
+    assert.doesNotMatch(text, /Club|Flagged|200%/);
+    assert.match(text, /Decline.*2\s000 очков в среднем/);
+    const progress = text.split('Самые прогрессирующие')[1].split('Самые отметившиеся')[0];
+    assert.match(progress, /Growth.*на 25%/);
+    assert.doesNotMatch(progress, /Decline/);
+    assert.match(text, /Самые отметившиеся.*Growth/s);
+  } finally {
+    context.DateNow = actualNow;
+    vm.runInContext('Date.now = DateNow', context);
+    delete context.DateNow;
+    sqlite.close();
+  }
+});
