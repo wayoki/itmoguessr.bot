@@ -12,7 +12,7 @@ The old ITMOGUESSR scheduling script has an intentional early return and no long
 
 ## Telegram uploads
 
-In the private bot chat: /add → one Telegram photo or video → Google Maps pin, coordinates or location → difficulty (1–5) → own score (0–5000). Use /done to finish, /cancel to discard the current draft, and /moderation to manage /mute and /unmute. Existing Telegram file IDs stay in the queue. Closed-round ratings are persisted as one editable vote per voter and round.
+In the private bot chat: /add → one Telegram photo or video → Google Maps pin, coordinates or location → own score (0–5000). Use /done to finish, /cancel to discard the current draft, and /moderation to manage /mute and /unmute. Existing Telegram file IDs stay in the queue. Closed-round ratings are persisted as one editable vote per voter and round.
 
 ## Verification and migration
 On 22 November 2026, 30 rounds, 143 guesses, 7 Telegram locations and the existing notification/report state were imported. The final source snapshot was taken after freezing the old Sites runtime. The same Telegram bot and file IDs are preserved. A request through the new public webhook returned HTTP 200 directly and was recorded by the Google runtime. Telegram reported the Google webhook, zero pending updates and no webhook error.

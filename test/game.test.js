@@ -654,18 +654,31 @@ test("owner repeatedly adds 50 MB panoramas, preserving coordinates and author s
   const { send } = uploadHarness(DB);
   assert.match((await send({ text: "/add@itmoguessr_bot" })).text, /включён/);
   assert.match((await send(testVideo())).text, /координаты/);
-  assert.match((await send({ text: "55.7558, 37.6173" })).text, /сложность/);
-  assert.match((await send({ text: "2" })).text, /очков/);
+  assert.match((await send({ text: "55.7558, 37.6173" })).text, /очков/);
   assert.match((await send({ text: "2305" })).text, /Сохранено.*55.7558, 37.6173/);
   assert.equal(sql.prepare("SELECT author_points FROM locations").get().author_points, 2305);
   // A fresh handler invocation reads the persisted mode, not in-memory state.
   assert.match((await send(testVideo("second"))).text, /координаты/);
   await send({ location: { latitude: -10, longitude: 0 } });
-  await send({ text: "5" });
   assert.match((await send({ text: "0" })).text, /0 \/ 5000/);
   assert.equal(sql.prepare("SELECT count(*) AS n FROM locations").get().n, 2);
   await send({ text: "/done" });
   assert.equal(sql.prepare("SELECT step FROM location_upload_sessions").get().step, "off");
+  sql.close();
+});
+
+test("legacy difficulty drafts resume at score without saving an old difficulty response", async () => {
+  const { sql, DB } = database();
+  const { send } = uploadHarness(DB);
+  await send({ text: "/add" });
+  await send(testVideo());
+  await send({ text: "55.7558, 37.6173" });
+  sql.prepare("UPDATE location_upload_sessions SET step='difficulty'").run();
+  assert.match((await send({ text: "4" })).text, /очков/);
+  assert.equal(sql.prepare("SELECT step FROM location_upload_sessions").get().step, "points");
+  assert.equal(sql.prepare("SELECT count(*) AS n FROM locations").get().n, 0);
+  assert.match((await send({ text: "1234" })).text, /Сохранено/);
+  assert.deepEqual({ ...sql.prepare("SELECT author_points,difficulty FROM locations").get() }, { author_points: 1234, difficulty: null });
   sql.close();
 });
 
@@ -695,8 +708,6 @@ test("upload validation, cancellation and retry never create duplicate or unfini
   }
   assert.match((await send({ location: { latitude: 0, longitude: 0, live_period: 60 } })).text, /Не распознал/);
   await send({ text: "0, 0" });
-  for (const value of ["0", "6", "3.5"]) assert.match((await send({ text: value })).text, /сложность/);
-  await send({ text: "3" });
   for (const value of ["-1", "5001", "2.5", "hello"]) assert.match((await send({ text: value })).text, /Нужно целое/);
   const scoreId = sql.prepare("SELECT last_message FROM location_upload_sessions").get().last_message + 20;
   await Promise.all([send({ text: "5000" }, 42, { id: scoreId }), send({ text: "5000" }, 42, { id: scoreId })]);
@@ -724,8 +735,9 @@ test("Telegram locations publish once without Drive and retain author points for
   await send({ text: "/add" });
   await send(testVideo());
   await send({ text: "55.7558, 37.6173" });
-  await send({ text: "4" });
   await send({ text: "3210" });
+  assert.equal(sql.prepare("SELECT difficulty FROM locations").get().difficulty, null);
+  sql.prepare("UPDATE locations SET difficulty=4").run(); // historical queued panorama
   await send({ text: "/done" });
   assert.match((await send({ text: "/inventory" })).text, /Готовы: 1/);
   await send({ text: "/next" });
@@ -733,11 +745,13 @@ test("Telegram locations publish once without Drive and retain author points for
   const video = sent.find((item) => item.method === "sendVideo");
   assert.equal(video.video, "telegram-file-panorama");
   assert.doesNotMatch(JSON.stringify(video), /55\.7558|37\.6173|3210/);
-  assert.match(video.caption, /Сложность: 4\/5.*\nОт .*ITMOGUESSR\*/);
+  assert.doesNotMatch(video.caption, /Сложность/);
+  assert.match(video.caption, /\nОт .*ITMOGUESSR\*/);
   assert.match(video.reply_markup.inline_keyboard[0][0].url, /round_v2_1/);
   const round = sql.prepare("SELECT * FROM rounds").get();
   assert.equal(round.status, "active");
   assert.equal(round.author_points, 3210);
+  assert.equal(round.difficulty, 4);
   assert.equal(round.folder, "telegram:panorama");
   await send({ text: "/next" });
   await Promise.all(tasks.splice(0));
@@ -795,7 +809,6 @@ test("every saved video updates the Sunday deficit and the last one confirms cov
   for (let i = 1; i <= 2; i++) {
     await send(testVideo("week-" + i));
     await send({ text: `${i}, 10` });
-    await send({ text: "1" });
     const result = (await send({ text: "2305" })).text;
     assert.match(result, /воскресенья \(22\.11\).*23:59 МСК/);
     if (i < 2) assert.ok(result.includes(`Осталось загрузить видео: ${2 - i}.`));
@@ -859,7 +872,6 @@ test("a failed Drive check never loses a saved video or presents its deficit as 
   await send({ text: "/add" });
   await send(testVideo());
   await send({ text: "1, 1" });
-  await send({ text: "2" });
   const result = (await send({ text: "2305" })).text;
   assert.match(result, /Сохранено/);
   assert.match(result, /Без учёта непроверенной части Google Drive.*1/);
@@ -894,7 +906,6 @@ test("participant photo, creator score, club guess, moderation and editable vote
     { file_id: "thumb", file_unique_id: "small" }, { file_id: "photo", file_unique_id: "big" },
   ] }, 121);
   await send({ ...author, text: "Метка: https://maps.app.goo.gl/shortPin" }, 121);
-  await send({ ...author, text: "5" }, 121);
   assert.match((await send({ ...author, text: "4321" }, 121)).text, /4321 \/ 5000/);
   assert.match((await send({ text: "/mute 121" }, 122)).text, /администраторам/);
   assert.match((await send({ text: "/mute @mapmaker" })).text, /отключено/);
@@ -903,7 +914,8 @@ test("participant photo, creator score, club guess, moderation and editable vote
   assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM locations").get().n, 1);
   await send({ text: "/next" });
   await Promise.all(tasks.splice(0));
-  assert.match(sent.find(({ method }) => method === "sendPhoto").caption, /Сложность: 5\/5\nОт <a href="tg:\/\/user\?id=121">&lt;Ира&gt;<\/a>/);
+  assert.doesNotMatch(sent.find(({ method }) => method === "sendPhoto").caption, /Сложность/);
+  assert.match(sent.find(({ method }) => method === "sendPhoto").caption, /\nОт <a href="tg:\/\/user\?id=121">&lt;Ира&gt;<\/a>/);
   assert.match((await send({ ...author, text: "/start round_v2_1" }, 121)).text, /авторский результат уже учтён/);
   await send({ text: "/start round_v2_1" });
   await send({ from: { id: 42, first_name: "Макс", username: "wayoki" }, location: { latitude: 55.7, longitude: 37.6 } });

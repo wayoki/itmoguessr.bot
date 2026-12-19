@@ -4,9 +4,8 @@ export const isPanoramaAdmin = (env, user) => String(user) === uploadOwner(env) 
   String(env.ADMIN_IDS || "").split(/[,\s]+/).includes(String(user));
 const promptMedia = "Пришли одно фото или видео. Ссылку на метку Google Maps можно сразу добавить в подпись. Выход — /done, отменить текущую локацию — /cancel.";
 const promptPoint = "Пришли ссылку на метку Google Maps (можно короткую, бот сам возьмёт координаты), координаты (например, 55.7558, 37.6173) или обычную геопозицию. /cancel — отменить.";
-const promptDifficulty = "Укажи сложность числом от 1 до 5. 1 — легко, 5 — очень сложно. /cancel — отменить.";
 const promptScore = "Сколько очков ты набрал? Пришли целое число от 0 до 5000. /cancel — отменить.";
-const prompts = { video: promptMedia, coordinates: promptPoint, difficulty: promptDifficulty, points: promptScore };
+const prompts = { video: promptMedia, coordinates: promptPoint, difficulty: promptScore, points: promptScore };
 const clearDraft = "file_id=NULL,file_unique_id=NULL,latitude=NULL,longitude=NULL,media_type='video',difficulty=NULL";
 
 export async function addLocation(env, message, command, locationPoint, coverage) {
@@ -24,6 +23,12 @@ export async function addLocation(env, message, command, locationPoint, coverage
   }
   if (await query(env, "SELECT 1 FROM panorama_mutes WHERE user=?", user).first()) {
     return "Добавление панорам для тебя отключено.";
+  }
+  // Resume old drafts safely: the next number must be explicitly requested as a score.
+  if (session?.step === "difficulty") {
+    await query(env, `UPDATE location_upload_sessions SET step='points',last_message=?,difficulty=NULL
+      WHERE user=? AND step='difficulty' AND last_message=?`, id, user, session.last_message).run();
+    return promptScore;
   }
   if (command === "/add") {
     const username = /^[a-z0-9_]{1,32}$/i.test(message.from.username || "") ? message.from.username.toLowerCase() : null;
@@ -49,30 +54,24 @@ export async function addLocation(env, message, command, locationPoint, coverage
     }
     const point = message.caption ? await locationPoint(message) : null;
     await query(env, `UPDATE location_upload_sessions SET step=?,last_message=?,file_id=?,file_unique_id=?,media_type=?,latitude=?,longitude=?
-      WHERE user=? AND step='video' AND last_message=?`, point ? "difficulty" : "coordinates", id, media.file_id, media.file_unique_id,
+      WHERE user=? AND step='video' AND last_message=?`, point ? "points" : "coordinates", id, media.file_id, media.file_unique_id,
     message.video ? "video" : "photo", point?.[0] ?? null, point?.[1] ?? null, user, session.last_message).run();
-    return point ? "Координаты найдены. " + promptDifficulty : promptPoint;
+    return point ? "Координаты найдены. " + promptScore : promptPoint;
   }
   if (session.step === "coordinates") {
     const point = await locationPoint(message);
     if (!point) return "Не распознал координаты. " + promptPoint;
-    await query(env, `UPDATE location_upload_sessions SET step='difficulty',last_message=?,latitude=?,longitude=?
+    await query(env, `UPDATE location_upload_sessions SET step='points',last_message=?,latitude=?,longitude=?
       WHERE user=? AND step='coordinates' AND last_message=?`, id, ...point, user, session.last_message).run();
-    return promptDifficulty;
-  }
-  const text = String(message.text || "").trim();
-  if (session.step === "difficulty") {
-    if (!/^[1-5]$/.test(text)) return promptDifficulty;
-    await query(env, `UPDATE location_upload_sessions SET step='points',last_message=?,difficulty=?
-      WHERE user=? AND step='difficulty' AND last_message=?`, id, Number(text), user, session.last_message).run();
     return promptScore;
   }
+  const text = String(message.text || "").trim();
   if (!/^\d{1,4}$/.test(text) || Number(text) > 5000) return "Нужно целое число от 0 до 5000. " + promptScore;
   const name = [message.from.first_name, message.from.last_name].filter(Boolean).join(" ").trim() ||
     (message.from.username ? "@" + message.from.username : "Игрок");
   const [saved] = await env.DB.batch([
     query(env, `INSERT INTO locations(file_unique_id,file_id,latitude,longitude,author_points,owner,created,media_type,difficulty,author_name)
-      SELECT file_unique_id,file_id,latitude,longitude,?,user,?,media_type,difficulty,? FROM location_upload_sessions
+      SELECT file_unique_id,file_id,latitude,longitude,?,user,?,media_type,NULL,? FROM location_upload_sessions
       WHERE user=? AND step='points' AND last_message=? AND NOT EXISTS(SELECT 1 FROM panorama_mutes WHERE user=?)
       ON CONFLICT(file_unique_id) DO NOTHING`, Number(text), Math.floor(Date.now() / 1000),
     isPanoramaAdmin(env, user) ? null : name.slice(0, 80), user, session.last_message, user),

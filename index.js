@@ -566,7 +566,6 @@ export function roundPost(round) {
     ? mention(round.author_user, round.author_name) : clubMention();
   const caption = [
     `Раунд #${round.id} (до ${deadline} МСК)`,
-    ...(round.difficulty == null ? [] : [`Сложность: ${round.difficulty}/5`]),
     `От ${author}`,
   ].join("\n");
   return {

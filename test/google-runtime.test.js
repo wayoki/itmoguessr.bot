@@ -61,7 +61,7 @@ test('Google runtime checks Profile before creating upload sessions',()=>{
 test('Google runtime retains location upload, a single guess, scoring and idempotent reveal', () => {
   const { core, env, sent, sqlite, request, owner, snapshots } = fixture();
   const ctx = { waitUntil: value => value };
-  for (const message of [owner(1, { text: '/add' }), owner(2, { video: { file_id: 'video-token', file_unique_id: 'video-unique', file_size: 50000000 }, caption: 'https://www.google.com/maps/search/?api=1&query=55.75,37.61' }), owner(4, { text: '3' }), owner(5, { text: '4500' }), owner(6, { text: '/done' })]) core.webhook(env, ctx, request(message));
+  for (const message of [owner(1, { text: '/add' }), owner(2, { video: { file_id: 'video-token', file_unique_id: 'video-unique', file_size: 50000000 }, caption: 'https://www.google.com/maps/search/?api=1&query=55.75,37.61' }), owner(5, { text: '4500' }), owner(6, { text: '/done' })]) core.webhook(env, ctx, request(message));
   assert.equal(env.DB.prepare('SELECT COUNT(*) AS n FROM locations').first('n'), 1);
   core.webhook(env, ctx, request(owner(5, { text: '4500' })));
   assert.equal(env.DB.prepare('SELECT COUNT(*) AS n FROM locations').first('n'), 1);
@@ -99,7 +99,7 @@ test('Telegram-only mode ignores legacy Drive credentials, including an empty qu
   env.DRIVE_SERVICE_ACCOUNT = '{invalid legacy configuration';
   const ctx = { waitUntil: value => value };
   for (const message of [owner(1, { text: '/add' }), owner(2, { video: { file_id: 'telegram-only-video', file_unique_id: 'telegram-only-unique' } }),
-    owner(3, { location: { latitude: 55.75, longitude: 37.61 } }), owner(4, { text: '3' }), owner(5, { text: '4500' }), owner(6, { text: '/done' })]) core.webhook(env, ctx, request(message));
+    owner(3, { location: { latitude: 55.75, longitude: 37.61 } }), owner(5, { text: '4500' }), owner(6, { text: '/done' })]) core.webhook(env, ctx, request(message));
   assert.match(core.inventory(env), /Готовы: 1/);
   assert.match(core.webhook(env, ctx, request(owner(7, { text: '/sync' }))).data.text, /Синхронизация с Drive не нужна/);
   const restored = new SQL.Database(snapshots.at(-1));
@@ -137,7 +137,7 @@ test('migration preserves Telegram IDs and notifications without executing impor
   const source = fixture(), destination = fixture();
   const ctx = { waitUntil: value => value };
   for (const message of [source.owner(1, { text: '/add' }), source.owner(2, { video: { file_id: 'persistent-telegram-video', file_unique_id: 'persistent-unique' } }),
-    source.owner(3, { text: '55.75, 37.61' }), source.owner(4, { text: '4' }), source.owner(5, { text: '4500' })]) source.core.webhook(source.env, ctx, source.request(message));
+    source.owner(3, { text: '55.75, 37.61' }), source.owner(5, { text: '4500' })]) source.core.webhook(source.env, ctx, source.request(message));
   source.core.publish(source.env, 'manual:migration', Math.floor(Date.now() / 1000) + 300);
   const names = ['rounds','guesses','selected','settings','outbox','prepared_media','retired_locations','weekly_reports','monthly_reports','locations','location_upload_sessions'];
   const data = { version: 1, env: { BOT_TOKEN: 'private-test-token', WEBHOOK_SECRET: 'private-test-secret' },
